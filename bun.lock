@@ -1,0 +1,26 @@
+{
+  "lockfileVersion": 2,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "@ole3021/trip-guide-h5",
+      "dependencies": {
+        "gcoord": "1.0.8",
+        "zod": "4.6.7",
+      },
+      "devDependencies": {
+        "@tabler/icons": "3.54.0",
+        "playwright-core": "1.65.2",
+      },
+    },
+  },
+  "packages": {
+    "@tabler/icons": ["@tabler/icons@3.54.0", "", {}, "sha512-Qak+rt5Q89k2fa5yQOE8IulUDoUJneuzEHMJ3NOQf5mvSnmlCY5xARiCi60ba4Doxqv+KbYOhzWtCauehEitBA=="],
+
+    "gcoord": ["gcoord@1.0.8", "", {}, "sha512-bAXSEz9ezcFKHpLWUrOWaNRxH1l1SB3gjFseG9af5GCCrHRdMkEpC80+hhlK/RoAkpuXqtUNSlIeC45dbQBDCw=="],
+
+    "playwright-core": ["playwright-core@1.65.2", "", { "bin": { "playwright-core": "cli.js" } }, "sha512-aHu9F46Mx5ha9iiB+VLZMUUtex3PBw4am9MHptc0IXaJhz++6YXsH96eEyThwCwMkIUiB8TdZcwXqnb3xKDzmA=="],
+
+    "zod": ["zod@4.6.7", "", {}, "sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg=="],
+  }
+}
