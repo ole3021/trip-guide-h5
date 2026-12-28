@@ -23,9 +23,9 @@ The first build obtains the trusted version 3 reader from a [pinned Trip Guide r
 
 ## Use the guide
 
-- Focus on one day, area or free list. **全程** shows all groups. A day can have a number without a calendar date.
+- Focus on one day, area or free list. **全程** shows all groups. A day can have a number without a calendar date. Edited groups use their current selections in the overview, preparation notes and share preview. **原推荐说明** keeps the original suggestions.
 - Open an activity for practical details, notes, sources and related choices. Swipe across an activity for a shortcut. Browsing, filtering and swiping through alternatives leave your selection intact. An activity already in the group is marked as selected.
-- Replace one activity or add another beside it. **全部活动** also includes unlinked activities. A pending item requires acknowledgement before adding it and remains marked **待核实**. It cannot directly replace a selected item.
+- Replace one activity or add another beside it. **全部活动** also includes unlinked activities. A pending item requires acknowledgement before adding it and remains marked **待核实** in the list, editor, map and shared copy. It cannot directly replace a selected item.
 - Use the **…** menu to remove activities, leave a group empty, undo or restore. In ordered groups use the drag handle or up/down buttons. Edits preserve published times. Check the transfer after a change. The reader does not track attendance, recalculate a schedule or change any booking.
 - The map and list share the same selections. One place can have multiple arrangements. Addresses remain readable without coordinates. A [local OpenStreetMap extract](src/maps/README.md) supplies streets in central Suzhou. Elsewhere the map shows relative positions, with no street basemap. Incompatible coordinate systems use separate layers. Locations are approximate.
 

@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { join } from "node:path";
 import { launch } from "./harness.mjs";
 import { guideSchema } from "../src/reader.js";
+import { encode } from "../src/share.js";
 
 const sample = JSON.parse(await readFile("fixtures/suzhou.json", "utf8"));
 const { browser, origin, directory, close } = await launch();
@@ -107,7 +108,7 @@ async function journey(width) {
   console.log(width, "map, edit, pending, share, offline, restore, invalid URL passed");
 }
 
-function fixture(mode) {
+function fixture(mode, customize) {
   const { version, ...g } = structuredClone(sample);
   g.title = "两天慢慢走，看看河边的日常和老城清晨的倒影";
   g.mode = mode;
@@ -128,9 +129,119 @@ function fixture(mode) {
   }
   g.sources = g.sources.filter((s) => g.activities.some((a) => a.facts.some((f) => f.sourceId === s.id)));
   for (const p of g.places) delete p.point;
+  customize?.(g);
   const full = { ...g, version: createHash("sha256").update(JSON.stringify(g)).digest("hex") };
   guideSchema.parse(full);
   return full;
+}
+async function snapshots(width) {
+  const mobile = width < 840;
+  const page = await browser.newPage({
+    viewport: { width, height: mobile ? 600 : 760 },
+    isMobile: mobile,
+    hasTouch: mobile,
+    reducedMotion: "reduce",
+  });
+  monitor(page);
+  const { button, list, dialog } = controller(page);
+  const act = async (...ids) => {
+    for (const id of ids) {
+      if (mobile) await button(id).tap();
+      else await button(id).click();
+    }
+  };
+  async function open(guide) {
+    const res = await fetch(origin + "/guides", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(guide),
+    });
+    assert.equal(res.status, 200);
+    await page.goto(origin + (await res.json()).url);
+  }
+  for (const mode of ["area", "free"]) {
+    const guide = fixture(mode, (g) => {
+      g.groups[1].title = "午后听评弹与拍水巷";
+    });
+    await open(guide);
+    await act("day:1", "detail:listen", "remove:listen");
+    const name = await page.locator(".daytitle h2").innerText();
+    assert.doesNotMatch(name, /评弹/);
+    assert.equal(await button("day:1").locator(".dd").innerText(), name);
+    for (const panel of ["overview", "prep", "share"]) {
+      await act(panel);
+      const label = dialog.locator(panel === "prep" ? ".modbody > h3" : ".rowtitle").nth(1);
+      assert.ok((await label.innerText()).includes(name));
+      await act("close");
+    }
+    await act("original");
+    assert.match(await dialog.locator(".rowtitle").nth(1).innerText(), /评弹/);
+    await act("close", "share", "import");
+    const rows = guide.groups.map((group) => group.selected);
+    rows[1] = [];
+    await page.locator("#code").fill(encode(guide, rows));
+    await page.locator("#redeem button").click();
+    assert.match(await dialog.locator(".rowtitle").nth(1).innerText(), /自由安排/);
+    await act("applycode");
+    assert.deepEqual(await list(), []);
+    await act("undo");
+    assert.deepEqual(await list(), ["visit", "afternoon"]);
+    await act("day:0", "options", "clear", "confirm:clear");
+    assert.match(await page.locator(".blank").innerText(), /2 项候选中有 1 项待核实/);
+  }
+
+  const trip = fixture("day", (g) => {
+    g.places = sample.places;
+    g.groups[0].selected = [];
+    g.arrangements.find((a) => a.id === "dusk").pending = "须确认岸边步道是否开放。";
+    g.groups[2].selected = [];
+    g.groups[2].advice = "这天由你自己安排，也可以临时看看附近。";
+    g.arrangements.find((a) => a.id === "tea").pending = "须先确认茶馆是否营业。";
+    for (const a of g.arrangements) delete a.alternatives;
+    g.dayCount = 20;
+    while (g.groups.length < g.dayCount) {
+      const id = "walk-" + g.groups.length;
+      g.groups.push({ ...g.groups[2], id, pool: [id], selected: [id] });
+      g.arrangements.push({ ...g.arrangements.at(-1), id });
+    }
+  });
+  await open(trip);
+  assert.match(await page.locator(".blank").innerText(), /2 项候选的参与条件均待核实/);
+  await act("pool");
+  assert.equal(await dialog.locator('[data-action^="pending:"]').count(), 2);
+  assert.equal(await dialog.locator('[data-action^="add:"]').count(), 0);
+  await act("close");
+  await act("overview", "day:19");
+  const selected = await button("day:19").boundingBox();
+  const bar = await page.locator(".datebar").boundingBox();
+  assert.ok(selected.x >= bar.x - 1 && selected.x + selected.width <= bar.x + bar.width + 1);
+  assert.ok(selected.y >= bar.y - 1 && selected.y + selected.height <= bar.y + bar.height + 1);
+  assert.ok(selected.y + selected.height <= page.viewportSize().height);
+  await act("day:2");
+  assert.match(await page.locator("#reading").innerText(), /这天由你自己安排/);
+  assert.doesNotMatch(await page.locator(".blank").innerText(), /待核实/);
+  assert.equal(await button("restore").count(), 0);
+  await act("day:1", "detail:listen", "choices:listen", "pending:tea", "back");
+  assert.deepEqual(await list(), trip.groups[1].selected);
+  await act("detail:tea:listen", "pending:tea", "add:tea:listen");
+  assert.deepEqual(await list(), ["visit", "listen", "tea", "afternoon"]);
+  assert.match(await page.locator(".group-sub").innerText(), /待核实/);
+  await act("options", "edit");
+  assert.match(await page.locator("[data-row=tea]").innerText(), /待核实/);
+  await act("done", "view:map");
+  const pin = page.locator("#street [data-place=pingjiang]");
+  assert.match(await pin.getAttribute("aria-label"), /第 3 项待核实/);
+  assert.match(await pin.innerText(), /待核实/);
+  await act("view:list", "share");
+  const shared = await dialog.locator("a[target]").getAttribute("href");
+  await act("close");
+  await page.goto(shared);
+  await page.reload();
+  assert.deepEqual(await list(), ["visit", "listen", "tea", "afternoon"]);
+  await act("detail:tea");
+  assert.match(await dialog.innerText(), /须先确认茶馆是否营业/);
+  await page.close();
+  console.log(width, "current, original and incoming summaries, long trip, empty day and pending stop passed");
 }
 async function imports() {
   const page = await browser.newPage({ viewport: { width: 375, height: 780 }, reducedMotion: "reduce" });
@@ -172,6 +283,7 @@ async function imports() {
 }
 try {
   await imports();
+  for (const width of [320, 1024]) await snapshots(width);
   for (const width of [320, 390, 1024]) await journey(width);
 } finally {
   await close();

@@ -33,14 +33,16 @@ export function presentation(guide) {
     const group = guide.groups[i];
     const changed = JSON.stringify(selected) !== JSON.stringify(group.selected);
     const areas = [...new Set(selected.map((k) => place(k)?.area).filter(Boolean))];
-    if (!selected.length) return { name: "自由安排", brief: "" };
     if (!changed) return { name: group.title, brief: group.advice };
+    if (!selected.length) return { name: "自由安排", brief: "" };
     const name = areas.length && areas.length <= 2 ? areas.join("与") : "当前安排";
     const added = selected.filter((k) => !group.selected.includes(k));
-    const preview =
-      added.length === 1
-        ? activity(added[0]).name + "约 " + duration(row(added[0]).durationMinutes) + "。"
-        : "";
+    let preview = "";
+    if (added.length === 1) {
+      const item = row(added[0]);
+      preview = activity(added[0]).name + (item.pending ? "（待核实）" : "") +
+        "约 " + duration(item.durationMinutes) + "。";
+    }
     if (group.unordered) return { name, brief: preview };
     const minutes = selected.reduce((m, k) => m + row(k).durationMinutes, 0);
     return { name, brief: preview + "活动用时约 " + duration(minutes) + "，不含转场。" };

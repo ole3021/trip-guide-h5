@@ -456,7 +456,7 @@ dialog[data-kind="place"] .candidate:last-child { padding-bottom: 18px }
     gap: clamp(32px, 4.1vw, 52px); align-items: start;
   }
   aside.margin { position: sticky; top: 22px; min-width: 0; max-height: calc(100dvh - 44px); overflow: auto; scrollbar-width: thin }
-  .datebar { flex-direction: column; margin: 0 0 18px; border-top: 1px solid var(--line); box-shadow: none }
+  .datebar { flex-direction: column; max-height: 48dvh; margin: 0 0 18px; border-top: 1px solid var(--line); box-shadow: none }
   .datebtn {
     justify-content: flex-start; width: 100%; min-height: 52px; padding: 12px 2px;
     gap: clamp(6px, 1vw, 12px); border-bottom: 1px solid var(--line); font-size: 14px;

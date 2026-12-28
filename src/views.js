@@ -40,9 +40,9 @@ export function views(
     edited = () => !same(allRows, originalRows),
     groupChanged = () => !same(active(), originalRows[index]);
   const numberDay = (d) => "第 " + (d + 1) + " 天";
-  function dayLabel(i) {
+  function dayLabel(i, ids = allRows[i]) {
     const date = guide.groups[i].date;
-    if (!date) return guide.mode === "day" ? numberDay(i) : guide.groups[i].title;
+    if (!date) return guide.mode === "day" ? numberDay(i) : summary(i, ids).name;
     const [, m, d] = date.split("-").map(Number);
     const week = "周" + "日一二三四五六"[new Date(date + "T12:00:00Z").getUTCDay()];
     return m + " 月 " + d + " 日 " + week;
@@ -51,8 +51,8 @@ export function views(
     const { start, label } = timing(row(k));
     return start ? start + " " + label : label;
   };
-  const fullDate = (i) =>
-    guide.groups[i].date ? guide.groups[i].date.slice(0, 4) + " 年 " + dayLabel(i) : dayLabel(i);
+  const fullDate = (i, ids) =>
+    guide.groups[i].date ? guide.groups[i].date.slice(0, 4) + " 年 " + dayLabel(i) : dayLabel(i, ids);
 
   const pendingCount = (arr) => arr.filter((id) => row(id).pending).length;
   const total = (rows) => rows.reduce((n, a) => n + a.length, 0);
@@ -253,6 +253,7 @@ export function views(
       esc(timeLabel(k)) +
       " · " +
       duration(k) +
+      (row(k).pending ? " · 待核实" : "") +
       '</small></div><div class="editbuttons">' +
       (group.unordered
         ? ""
@@ -267,19 +268,27 @@ export function views(
   }
 
   function list() {
-    if (!active().length)
+    if (!active().length) {
+      const count = group.pool.length;
+      const pending = pendingCount(group.pool);
+      const note = pending === count
+        ? count + " 项候选的参与条件均待核实。"
+        : pending
+          ? count + " 项候选中有 " + pending + " 项待核实。"
+          : "想出发时，原来的 " + count + " 项活动还在。";
       return (
         '<div class="blank">' +
         ico("sun") +
         "<h3>" +
         (guide.mode === "day" ? "这一天留给自己" : "这里暂时留空") +
-        "</h3><p>想出发时，原来的 " +
-        group.pool.length +
-        ' 项活动还在。</p><div class="btnrow">' +
+        "</h3><p>" +
+        note +
+        '</p><div class="btnrow">' +
         button("pool", "查看全部活动", "mainbtn") +
-        button("restore", "恢复原推荐", "outline") +
+        (groupChanged() ? button("restore", "恢复原推荐", "outline") : "") +
         "</div></div>"
       );
+    }
     return '<div class="entries">' + active().map(rowHTML).join("") + "</div>";
   }
   function mapView() {
@@ -417,7 +426,7 @@ export function views(
       .map((ids, i) => {
         const contentText =
           '<span class="rowtitle">' +
-          esc(fullDate(i)) +
+          esc(fullDate(i, ids)) +
           " · " +
           ids.length +
           " 项" +
@@ -765,7 +774,8 @@ export function views(
           callout(row(s.id).pending, "alert-circle") +
           paragraphs("加入后，自己和朋友都会看到「待核实」。其他安排不会被移除。"),
         actionRow(
-          button("back", "先不加", "outline") + button("add:" + s.id + ":", "仍加入，待核实", "mainbtn"),
+          button("back", "先不加", "outline") +
+            button("add:" + s.id + ":" + (s.from || ""), "仍加入，待核实", "mainbtn"),
         ),
       ];
     if (s.kind === "importCheck")
@@ -816,7 +826,7 @@ export function views(
               .map(
                 (v, i) =>
                   "<details><summary>" +
-                  esc(fullDate(i)) +
+                  esc(fullDate(i, originalRows[i])) +
                   (guide.groups[i].unordered ? " · 原推荐" : " · 原路线") +
                   ico("chevron-down") +
                   "</summary>" +

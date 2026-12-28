@@ -41,15 +41,31 @@ function collect(guide, group, selected) {
     }
     if (!locations.has(place.id)) {
       const label = shortNames.get(place.point.landmark) ?? place.point.landmark;
-      locations.set(place.id, { place, label, unordered: group.unordered, order: [], other: 0 });
+      locations.set(place.id, {
+        place,
+        label,
+        unordered: group.unordered,
+        order: [],
+        pending: [],
+        other: 0,
+        pendingOther: 0,
+      });
     }
     const pin = locations.get(place.id);
     const order = position.get(id);
-    if (order === undefined) pin.other++;
-    else pin.order.push(order);
+    if (order === undefined) {
+      pin.other++;
+      if (stop.pending) pin.pendingOther++;
+    } else {
+      pin.order.push(order);
+      if (stop.pending) pin.pending.push(order);
+    }
   }
   const pins = [...locations.values()];
-  for (const p of pins) p.order.sort((a, b) => a - b);
+  for (const p of pins) {
+    p.order.sort((a, b) => a - b);
+    p.pending.sort((a, b) => a - b);
+  }
   pins.sort((a, b) => (a.order[0] ?? Infinity) - (b.order[0] ?? Infinity));
   // Use one shared coordinate system where possible. Never mix two systems on the same plane.
   const layers = ["WGS84", "GCJ02"].map((system) => ({
@@ -171,7 +187,18 @@ function marker(p, onPlace) {
   }
   const chosen =
     p.unordered && p.order.length ? "，已选" : p.order.length ? `，已选第 ${p.order.join("、")} 项` : "";
-  b.setAttribute("aria-label", p.place.name + chosen + (p.other ? `，${p.other} 项候选` : ""));
+  let label = p.place.name + chosen;
+  if (p.pending.length)
+    label += p.unordered ? `，已选中有 ${p.pending.length} 项待核实` : `，第 ${p.pending.join("、")} 项待核实`;
+  if (p.other) label += `，${p.other} 项候选`;
+  if (p.pendingOther) label += `，${p.pendingOther} 项候选待核实`;
+  if (p.pending.length || (!p.order.length && p.pendingOther)) {
+    const warning = document.createElement("small");
+    warning.className = "pending";
+    warning.textContent = "待核实";
+    b.appendChild(warning);
+  }
+  b.setAttribute("aria-label", label);
   b.title = b.getAttribute("aria-label");
   b.addEventListener("click", () => onPlace(p.place.id));
   return b;

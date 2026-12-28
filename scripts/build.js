@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 
 // Consume the exact version of the producer's browser-safe reader. Never use
 // uncommitted sources from a sibling checkout, or the tip of a moving branch.
-const revision = "e58239b2c47008578f0ef7ee559cd1f8927ba988";
+const revision = "23e42d177a6f6f97494b18d52ef327b77eb0e7ac";
 const upstream = "https://github.com/ole3021/trip-guide.git";
 const cache = ".local/upstream";
 function git(dir, ...args) {

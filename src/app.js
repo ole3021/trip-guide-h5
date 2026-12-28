@@ -198,6 +198,8 @@ function render(anim = "", sign = 1) {
       bounds = bar.getBoundingClientRect();
     if (rect.right > bounds.right) bar.scrollLeft += rect.right - bounds.right;
     if (rect.left < bounds.left) bar.scrollLeft += rect.left - bounds.left;
+    if (rect.bottom > bounds.bottom) bar.scrollTop += rect.bottom - bounds.bottom;
+    if (rect.top < bounds.top) bar.scrollTop += rect.top - bounds.top;
   }
   if ($("#mini")) {
     const stats = TripMap.thumbnail($("#mini"), guide, index, active());
@@ -491,6 +493,9 @@ function chooseAction(op, id, extra) {
       renderPanel(delta);
       break;
     }
+    case "pending":
+      open("pending", { id, from: current().from });
+      break;
     case "add": {
       if (active().includes(id)) return;
       if (row(id).pending && current()?.kind !== "pending") return;

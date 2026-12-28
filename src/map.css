@@ -209,6 +209,9 @@ a {
     "PingFang SC",
     sans-serif;
 }
+.pin .pending {
+  color: #935321;
+}
 .pin[data-kind="option"] {
   border: 1.5px dashed #848e76;
   padding-left: 10px;
