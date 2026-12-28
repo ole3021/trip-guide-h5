@@ -1,0 +1,26 @@
+{
+  "name": "@ole3021/trip-guide-h5",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Read, edit and share a local Trip Guide without a planning service.",
+  "type": "module",
+  "engines": {
+    "node": ">=26.4.0"
+  },
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "build": "bun scripts/build.js",
+    "start": "bun run build && node server.js",
+    "test": "bun run build && node --test test/*.test.js",
+    "test:browser": "node test/flow.mjs && node test/gestures.mjs && node test/browser.mjs && node test/map.browser.mjs",
+    "check": "bun run test && bun test test/*.test.js && bun run test:browser"
+  },
+  "dependencies": {
+    "gcoord": "1.0.8",
+    "zod": "4.6.7"
+  },
+  "devDependencies": {
+    "@tabler/icons": "3.54.0",
+    "playwright-core": "1.65.2"
+  }
+}
