@@ -1,0 +1,74 @@
+name: Deploy Trip Guide
+on:
+  workflow_run:
+    workflows: [Check Trip Guide]
+    types: [completed]
+  pull_request_target:
+    branches: [main]
+    types: [closed]
+permissions:
+  contents: read
+  actions: read
+  pull-requests: read
+  statuses: write
+jobs:
+  deploy:
+    # Only main supplies the deployment scripts, dependency lock and binding configuration.
+    if: >-
+      github.ref == 'refs/heads/main' &&
+      ((github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository) ||
+       (github.event_name == 'workflow_run' &&
+        github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.path == '.github/workflows/check.yml' &&
+        github.event.workflow_run.head_repository.full_name == github.repository &&
+        ((github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.pull_requests[0].number) ||
+         (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    concurrency:
+      group: deploy-${{ github.event.pull_request.number || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.pull_requests[0].number) || 'production' }}
+      queue: max
+    environment:
+      name: ${{ github.event.workflow_run.event == 'push' && 'production' || 'preview' }}
+      url: ${{ steps.publish.outputs.url }}
+    steps:
+      - uses: actions/checkout@v7
+        with: {persist-credentials: false}
+      - uses: actions/setup-node@v7
+        with: {node-version: 26, package-manager-cache: false}
+      - uses: oven-sh/setup-bun@v2
+        with: {bun-version-file: package.json}
+      - name: Install the pinned Wrangler from main
+        run: bun install --frozen-lockfile --ignore-scripts
+      - uses: actions/download-artifact@v8
+        if: github.event_name == 'workflow_run'
+        with:
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+          name: trip-guide-${{ github.event.workflow_run.run_attempt }}
+          path: dist
+      - name: Recheck live PR or main revision
+        id: target
+        run: node scripts/deploy-target.mjs >> "$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - name: Deploy and verify, or clean up a closed PR
+        id: publish
+        if: steps.target.outputs.channel
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          TRIPS_HOSTNAME: ${{ vars.TRIPS_HOSTNAME }}
+          TRIPS_KV_ID: ${{ vars.TRIPS_KV_ID }}
+          PUBLISH_PAUSED: ${{ vars.PUBLISH_PAUSED }}
+          CHANNEL: ${{ steps.target.outputs.channel }}
+          PR: ${{ steps.target.outputs.pr }}
+          SHA: ${{ steps.target.outputs.sha }}
+        run: node scripts/deploy.mjs "$CHANNEL" "$PR" "$SHA"
+      - name: Link the verified preview on the PR
+        if: steps.publish.outputs.url && steps.target.outputs.channel == 'preview'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.target.outputs.sha }}
+          URL: ${{ steps.publish.outputs.url }}
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context='Trip Guide preview' -f target_url="$URL"

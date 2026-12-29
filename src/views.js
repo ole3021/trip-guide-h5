@@ -1,5 +1,6 @@
 import { featureLabels, choicesFor } from "./reader.js";
 import * as share from "./share.js";
+import { mapLink, matcher, publicLink, publicPhone, qrCode } from "./reader-tools.js";
 import { timeSpan, duration as formatMinutes, conditions, timing } from "./presentation.js";
 
 export const esc = (s) =>
@@ -28,7 +29,20 @@ export const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 export function views(
   guide,
   model,
-  { index, allRows, originalRows, openedRows, received, editing, view, sheet, canUndo, onDisk, shareBase },
+  {
+    index,
+    allRows,
+    originalRows,
+    openedRows,
+    received,
+    editing,
+    view,
+    sheet,
+    canUndo,
+    onDisk,
+    online,
+    shareBase,
+  },
 ) {
   const { row, activity, place, places, summary, shortAction } = model;
   const group = guide.groups[index];
@@ -104,6 +118,26 @@ export function views(
   function originLabel() {
     return originalReceived() ? "收到的安排" : edited() ? "已调整" : "";
   }
+  function validity() {
+    const options = {
+      timeZone: online.timeZone,
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+      timeZoneName: "short",
+    };
+    let date;
+    try {
+      date = new Intl.DateTimeFormat("zh-CN", options).format(new Date(online.expiresAt));
+    } catch {
+      // A device with an older time-zone database can still read the guide.
+      date = new Date(online.expiresAt).toISOString().slice(0, 16).replace("T", " ") + " UTC";
+    }
+    return '有效至 <time datetime="' + esc(online.expiresAt) + '">' + esc(date) + "</time>";
+  }
   function diaryHeader() {
     return (
       '<header class="journal"><div class="identity"><i>' +
@@ -113,9 +147,16 @@ export function views(
       "</h1>" +
       (guide.example ? "<small>历史模拟</small>" : "") +
       '</div><div class="tools">' +
-      button("overview", ico("stack-2") + "全程", "textbtn") +
+      button("overview", ico("search") + "全程", "textbtn", 'aria-label="全程概览与搜索"') +
       button("share", ico("share-3") + "分享", "mainbtn small") +
-      "</div></header>"
+      "</div></header>" +
+      (online?.offline
+        ? '<p class="cached" role="status">' +
+          ico("wifi-off") +
+          "离线副本可能未同步最新安排" +
+          button("refresh", "重新加载", "linkbtn") +
+          "</p>"
+        : "")
     );
   }
   function rails() {
@@ -353,7 +394,9 @@ export function views(
     const extras =
       '<footer class="imprint"><span>Trip Guide</span>' +
       button("original", "原推荐说明", "textbtn") +
-      (onDisk ? "" : button("file", ico("folder-open") + "打开指南", "textbtn")) +
+      (online || onDisk ? "" : button("file", ico("folder-open") + "打开指南", "textbtn")) +
+      button("top", ico("arrow-up") + "回到顶部", "textbtn") +
+      (online ? '<small class="validity">' + validity() + "</small>" : "") +
       "</footer>";
     return (
       '<div class="journalpage' +
@@ -445,6 +488,73 @@ export function views(
       })
       .join("");
   };
+  function results(query = "") {
+    if (!query.trim()) return groupRows(allRows, true);
+    const hits = [];
+    const matches = matcher(query);
+    for (const [i, group] of guide.groups.entries()) {
+      const date = fullDate(i);
+      const { name, brief } = summary(i, allRows[i]);
+      if (matches(group.date, date, name, brief, guide.mode === "day" ? numberDay(i) : "")) {
+        hits.push(
+          button(
+            "day:" + i,
+            esc(date) + (date !== name ? " · " + esc(name) : "") + ico("chevron-right"),
+            "wide rowoption",
+          ),
+        );
+      }
+      for (const k of group.pool) {
+        const info = activity(k),
+          where = place(k);
+        if (
+          !matches(
+            info.name,
+            info.summary,
+            info.check,
+            info.features.map((f) => featureLabels[f]).join(" "),
+            where?.city,
+            where?.name,
+            where?.area,
+            where?.location,
+            timeLabel(k),
+            info.notes.map((n) => n.label + " " + n.body).join(" "),
+            info.facts.map((f) => f.claim).join(" "),
+          )
+        )
+          continue;
+        const state = allRows[i].includes(k) ? "已选" : "未选";
+        hits.push(
+          button(
+            "jump:" + i + ":" + k,
+            "<small>" +
+              esc(date) +
+              " · " +
+              state +
+              (row(k).pending ? " · 待核实" : "") +
+              '</small><span class="rowtitle">' +
+              esc(info.name) +
+              ico("chevron-right") +
+              "</span>" +
+              (where ? "<small>" + esc(where.name + " · " + where.location) + "</small>" : ""),
+            "sumday",
+          ),
+        );
+      }
+    }
+    for (const note of guide.preparation) {
+      if (matches(note.label, note.body))
+        hits.push(
+          '<section class="sumday"><small>行前准备 · 原推荐</small><strong>' +
+            esc(note.label) +
+            "</strong>" +
+            paragraphs(note.body) +
+            "</section>",
+        );
+    }
+    for (const gap of guide.gaps) if (matches(gap)) hits.push(callout("待核实 · " + gap));
+    return hits.join("") || "<p>没有找到相关内容。试试地点名、日期或活动关键词。</p>";
+  }
   function comparisonHeader(from, cycle, k) {
     if (!from) return "";
     const a = row(from);
@@ -597,6 +707,33 @@ export function views(
       "</a>"
     );
   }
+  function placeActions(where) {
+    const map = mapLink(where.point);
+    const link = map
+      ? '<a href="' +
+        esc(map.url) +
+        '" target="_blank" rel="noopener noreferrer" aria-label="在' +
+        map.name +
+        "查看" +
+        esc(where.point.landmark) +
+        '一带">' +
+        ico("arrow-up-right") +
+        map.name +
+        "</a>"
+      : "";
+    const hint =
+      map && where.name !== where.point.landmark
+        ? "<small>地图仅标示" + esc(where.point.landmark) + "一带。</small>"
+        : "";
+    return (
+      hint +
+      '<div class="place-actions">' +
+      link +
+      button("copyname:" + where.id, "复制名称") +
+      button("copyaddress:" + where.id, ico("copy") + "复制地址") +
+      '</div><div id="copyfeedback" role="status"></div>'
+    );
+  }
   function detailSheet(k, from) {
     const a = row(k),
       info = activity(k),
@@ -640,10 +777,23 @@ export function views(
             'aria-label="查看地图，' + esc(label) + '"',
           )
         : '<div class="addr plain">' + body + "<small>暂无可靠坐标</small></div>";
+      address += placeActions(where);
     }
+    const calls = [...new Set(info.facts.map(publicPhone).filter(Boolean))]
+      .map(
+        (phone) =>
+          '<a class="phone" href="tel:' +
+          phone.replace(/\D/g, "") +
+          '">' +
+          ico("phone") +
+          "拨打 " +
+          esc(phone) +
+          "</a>",
+      )
+      .join("");
     const heading =
       '<h2 class="heading">' + esc(info.name) + '</h2><p class="leadline">' + esc(info.summary) + "</p>";
-    const tips = '<div class="tips">' + time + alert + address + "</div>";
+    const tips = '<div class="tips">' + time + alert + address + calls + "</div>";
     const parts = questions.map(([q, answer]) => "<h3>" + esc(q) + "</h3>" + paragraphs(answer)).join("");
     const fold = (label, body) =>
       "<details><summary>" +
@@ -722,13 +872,14 @@ export function views(
     return [
       places[id].name,
       paragraphs(places[id].location) +
+        placeActions(places[id]) +
         (arr.length > 1 ? callout("同址有多项安排，请分别核对时间和参与条件。") : "") +
         arr.map((k) => option(k)).join(""),
     ];
   }
   function sharePanel() {
     const code = share.encode(guide, allRows),
-      link = share.link(guide, allRows, shareBase);
+      link = online ? publicLink(guide, allRows, shareBase) : share.link(guide, allRows, shareBase);
 
     const offlineText = onDisk
       ? "跨设备时请发送离线网页，或在同版指南中输入短码。"
@@ -739,6 +890,37 @@ export function views(
       "</strong>" +
       button("copycode", ico("copy") + "复制短码", "outline") +
       "</div></div>";
+    if (online) {
+      const qr = qrCode(link);
+      return [
+        "分享当前安排",
+        "<h2>" +
+          esc(guide.title) +
+          " · " +
+          total(allRows) +
+          " 项</h2>" +
+          "<small>任何获得链接的人都能查看整份指南和备选活动。</small><small>" +
+          validity() +
+          "</small>" +
+          actionRow(
+            button("native", ico("share-3") + "分享", "mainbtn") +
+              button("copyurl", ico("link") + "复制链接", "outline"),
+          ) +
+          '<div id="copyfeedback" role="status"></div>' +
+          (qr
+            ? '<figure class="qr">' + qr + "<figcaption>扫码在手机上打开</figcaption></figure>"
+            : "<p>当前安排较长，请直接复制链接分享。</p>") +
+          (edited() ? paragraphs("链接包含你的选择。发布者更新指南后，请重新分享调整过的安排。") : "") +
+          '<a class="wide linkbtn" href="' +
+          esc(link) +
+          '" target="_blank" rel="noopener noreferrer">' +
+          ico("external-link") +
+          "收件人预览</a>" +
+          shareBlock +
+          groupRows(allRows) +
+          button("import", "输入朋友的短码" + ico("chevron-right"), "wide linkbtn"),
+      ];
+    }
     return [
       "分享当前安排",
       "<h2>" +
@@ -802,14 +984,22 @@ export function views(
       case "overview":
         return [
           "全程概览",
-          "<h2>" +
-            esc(guide.title) +
-            " · " +
-            total(allRows) +
-            " 项</h2>" +
-            paragraphs(guide.example ? "历史模拟 · 仅供参考" : "查看各组安排，选择一组继续阅读。") +
-            groupRows(allRows, true) +
-            button("prep", ico("book") + "行前准备", "wide outline") +
+          '<div class="finder"><label for="query">' +
+            ico("search") +
+            '<input id="query" type="search" autocomplete="off" aria-label="搜索整份指南" ' +
+            'placeholder="搜日期、地点、活动或地址" value="' +
+            esc(s.query) +
+            '"></label>' +
+            '<div class="shortcuts">' +
+            button("find:all", "全部", "linkbtn") +
+            button("find:stay", "住宿", "linkbtn") +
+            button("find:food", "餐饮", "linkbtn") +
+            button("prep", ico("book") + "行前准备", "linkbtn") +
+            button("original", "原推荐", "linkbtn") +
+            "</div></div>" +
+            '<div id="matches" aria-live="polite">' +
+            results(s.query) +
+            "</div>" +
             button("options", "选择与恢复" + ico("chevron-right"), "wide linkbtn"),
         ];
       case "original":
@@ -904,7 +1094,10 @@ export function views(
       case "place":
         return choicePanel(s);
       case "locate":
-        return ["活动位置", '<div id="spot-map"></div><p id="spot-location" aria-live="polite"></p>'];
+        return [
+          "活动位置",
+          '<div id="spot-map"></div><p id="spot-location" aria-live="polite"></p><div id="spot-actions"></div>',
+        ];
       case "detail":
         return detailSheet(s.id, s.from);
       case "options":
@@ -935,6 +1128,13 @@ export function views(
             '<form id="redeem"><label for="code">分享码</label><input id="code" required autocomplete="off" autocapitalize="characters" placeholder="输入分享码"><div id="error" role="alert"></div><button class="wide mainbtn" type="submit">预览安排</button></form>',
         ];
       case "error":
+        if (online)
+          return [
+            "未能载入分享的选择",
+            callout(s.message, "alert-circle") +
+              paragraphs("仍可查看这份指南。发布者更新后，旧版选择需要重新分享。") +
+              button("close", "查看当前指南", "wide mainbtn"),
+          ];
         return [
           "未能打开这份分享",
           callout(s.message, "alert-circle") +
@@ -946,5 +1146,5 @@ export function views(
     }
   }
 
-  return { journal, contentFor };
+  return { journal, contentFor, results, placeActions };
 }

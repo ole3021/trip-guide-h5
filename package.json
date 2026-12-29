@@ -2,7 +2,7 @@
   "name": "@ole3021/trip-guide-h5",
   "version": "0.1.0",
   "private": true,
-  "description": "Read, edit and share a local Trip Guide without a planning service.",
+  "description": "Read and share a Trip Guide locally or with an expiring Cloudflare link.",
   "type": "module",
   "engines": {
     "node": ">=26.4.0"
@@ -12,15 +12,20 @@
     "build": "bun scripts/build.js",
     "start": "bun run build && node server.js",
     "test": "bun run build && node --test test/*.test.js",
-    "test:browser": "node test/flow.mjs && node test/gestures.mjs && node test/browser.mjs && node test/map.browser.mjs",
-    "check": "bun run test && bun test test/*.test.js && bun run test:browser"
+    "test:browser": "node test/flow.mjs && node test/gestures.mjs && node test/browser.mjs && node test/map.browser.mjs && node test/ux.browser.mjs && node test/online.browser.mjs",
+    "check": "bun run test && bun test test/*.test.js && bun run test:browser",
+    "dev:worker": "bun run build && wrangler dev --local --ip 127.0.0.1",
+    "test:integration": "bun run build && node test/integration.mjs"
   },
   "dependencies": {
     "gcoord": "1.0.8",
+    "qrcode-generator": "2.0.4",
     "zod": "4.6.7"
   },
   "devDependencies": {
     "@tabler/icons": "3.54.0",
-    "playwright-core": "1.65.2"
+    "ajv": "8.21.0",
+    "playwright-core": "1.65.2",
+    "wrangler": "4.177.0"
   }
 }

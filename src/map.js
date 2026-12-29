@@ -1,5 +1,9 @@
 import styles from "./map.css" with { type: "text" };
-import suzhou from "./maps/suzhou.json" with { type: "json" };
+
+let suzhou;
+export function setBasemap(tile) {
+  suzhou = tile;
+}
 
 const icons = {
   plus: "M5 12h14M12 5v14",
@@ -80,7 +84,7 @@ function collect(guide, group, selected) {
 }
 
 function project({ system, pins }) {
-  if (system === "WGS84") {
+  if (suzhou && system === "WGS84") {
     const { cx, cy, w, h, unit } = suzhou;
     const r = (6378137 * Math.cos(cy * radians)) / unit;
     for (const p of pins) {
@@ -229,7 +233,7 @@ function sources(panel, pins, tile) {
       source.license === "CC BY-SA 4.0"
         ? "https://creativecommons.org/licenses/by-sa/4.0/"
         : /^ODbL[ -]1\.0$/i.test(source.license)
-          ? suzhou.licenseUrl
+          ? "https://opendatacommons.org/licenses/odbl/1-0/"
           : null;
     if (licenseUrl) {
       const license = document.createElement("a");
