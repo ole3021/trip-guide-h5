@@ -165,21 +165,35 @@ export function previewURL(record, pr) {
   return new URL(url).origin;
 }
 
-async function verify(url) {
-  const expected = readFileSync("dist/site/sw.js");
+async function verify(url, parent) {
+  const sw = readFileSync("dist/site/sw.js");
+  const html = readFileSync("dist/site/index.html");
+  // The service worker can stay identical while headers or edge HTML change.
+  // The parent deliberately refuses /t/* and never needs a guide fixture.
+  const pages = parent ? ["/"] : ["/", "/t/" + "0".repeat(32)];
   for (let attempt = 0; attempt < 18; attempt++) {
     try {
-      const response = await fetch(url + "/sw.js", {
-        redirect: "error",
-        signal: AbortSignal.timeout(5000),
-      });
-      if (response.ok && expected.equals(new Uint8Array(await response.arrayBuffer()))) return;
+      const checks = await Promise.all(["/sw.js", ...pages].map(async (path) => {
+        const isPage = path !== "/sw.js";
+        const response = await fetch(url + path, {
+          redirect: "error",
+          signal: AbortSignal.timeout(5000),
+          headers: isPage ? { Accept: "text/html", "User-Agent": "Mozilla/5.0 TripGuideRelease" } : {},
+        });
+        const body = new Uint8Array(await response.arrayBuffer());
+        if (!response.ok) return false;
+        if (!isPage) return sw.equals(body);
+        const cache = response.headers.get("cache-control") || "";
+        return html.equals(body) && cache.includes("no-transform") &&
+          (path === "/" || (cache.includes("private") && cache.includes("no-store")));
+      }));
+      if (checks.every(Boolean)) return;
     } catch {
       // DNS and edge propagation may take a few seconds.
     }
     await sleep(5000);
   }
-  throw new Error("Deployed service worker did not match the verified build");
+  throw new Error("Deployed service worker, reader HTML or cache headers did not match the verified build");
 }
 
 async function deploy(channel, pr, sha) {
@@ -224,8 +238,8 @@ async function deploy(channel, pr, sha) {
       assert.match(url, new RegExp("^https://" + name + "\\.[a-z0-9-]+\\.workers\\.dev$"));
     }
     report([name, sha, version, url].join(" · "));
-    await verify(url);
-    report("Verified sw.js matches the CI artifact.");
+    await verify(url, channel === "bootstrap-preview");
+    report("Verified sw.js, reader HTML and cache headers.");
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, "url=" + url + "\n");
   } finally {
     rmSync(directory, { recursive: true, force: true });
