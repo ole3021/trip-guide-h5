@@ -1,0 +1,16 @@
+name: Trip Guide PR closed
+# GitHub can omit closed PRs from workflow_run.pull_requests. Carry only
+# the numeric identifier in the run name. The trusted job rechecks it.
+run-name: pr-${{ github.event.number }}
+on:
+  pull_request:
+    branches: [main]
+    types: [closed]
+permissions: {}
+jobs:
+  notify:
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    steps:
+      - run: echo "Request a live check of the closed pull request."

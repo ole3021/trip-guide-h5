@@ -1,11 +1,8 @@
 name: Deploy Trip Guide
 on:
   workflow_run:
-    workflows: [Check Trip Guide]
+    workflows: [Check Trip Guide, Trip Guide PR closed]
     types: [completed]
-  pull_request_target:
-    branches: [main]
-    types: [closed]
 permissions:
   contents: read
   actions: read
@@ -16,17 +13,21 @@ jobs:
     # Only main supplies the deployment scripts, dependency lock and binding configuration.
     if: >-
       github.ref == 'refs/heads/main' &&
-      ((github.event_name == 'pull_request_target' && github.event.pull_request.head.repo.full_name == github.repository) ||
-       (github.event_name == 'workflow_run' &&
-        github.event.workflow_run.conclusion == 'success' &&
-        github.event.workflow_run.path == '.github/workflows/check.yml' &&
-        github.event.workflow_run.head_repository.full_name == github.repository &&
+      github.event.workflow_run.conclusion == 'success' &&
+      github.event.workflow_run.head_repository.full_name == github.repository &&
+      ((github.event.workflow_run.path == '.github/workflows/preview-closed.yml' &&
+        github.event.workflow_run.event == 'pull_request') ||
+       (github.event.workflow_run.path == '.github/workflows/check.yml' &&
         ((github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.pull_requests[0].number) ||
          (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main'))))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     concurrency:
-      group: deploy-${{ github.event.pull_request.number || (github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.pull_requests[0].number) || 'production' }}
+      group: >-
+        deploy-${{ github.event.workflow_run.path == '.github/workflows/preview-closed.yml'
+          && github.event.workflow_run.display_title
+          || (github.event.workflow_run.event == 'pull_request' && format('pr-{0}', github.event.workflow_run.pull_requests[0].number))
+          || 'production' }}
       queue: max
     environment:
       name: ${{ github.event.workflow_run.event == 'push' && 'production' || 'preview' }}
@@ -37,11 +38,13 @@ jobs:
       - uses: actions/setup-node@v7
         with: {node-version: 26, package-manager-cache: false}
       - uses: oven-sh/setup-bun@v2
+        if: github.event.workflow_run.path == '.github/workflows/check.yml'
         with: {bun-version-file: package.json}
       - name: Install the pinned Wrangler from main
+        if: github.event.workflow_run.path == '.github/workflows/check.yml'
         run: bun install --frozen-lockfile --ignore-scripts
       - uses: actions/download-artifact@v8
-        if: github.event_name == 'workflow_run'
+        if: github.event.workflow_run.path == '.github/workflows/check.yml'
         with:
           run-id: ${{ github.event.workflow_run.id }}
           github-token: ${{ github.token }}

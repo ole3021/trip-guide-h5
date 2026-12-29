@@ -44,10 +44,38 @@ test("only the checked main head deploys to production", () => {
   assert.equal(target({ workflow_run: { ...push, head_branch: "release" } }, repo, api), undefined);
 });
 
-test("close events can only clean the numbered preview while the PR is still closed", () => {
-  const event = { action: "closed", pull_request: { number: 24 } };
-  assert.deepEqual(target(event, repo, () => ({ ...pull, state: "closed" })), { channel: "cleanup", pr: 24 });
-  assert.equal(target(event, repo, () => pull), undefined);
+const closedRun = {
+  ...run,
+  path: ".github/workflows/preview-closed.yml",
+  display_title: "pr-24",
+  pull_requests: [],
+};
+
+test("a close signal only cleans its same-repo preview while the PR is still closed", () => {
+  const closed = { ...pull, state: "closed" };
+  const select = (live, changes) => target({ workflow_run: { ...closedRun, ...changes } }, repo, (path) => {
+    assert.equal(path, "pulls/24");
+    return live;
+  });
+  assert.deepEqual(select(closed), { channel: "cleanup", pr: 24 });
+  assert.deepEqual(select(closed, { pull_requests: run.pull_requests }), { channel: "cleanup", pr: 24 });
+  assert.equal(select(pull), undefined);
+  assert.equal(select({ ...closed, base: { ref: "other" } }), undefined);
+  assert.equal(select({ ...closed, head: { repo: { full_name: "fork/repo" } } }), undefined);
+  assert.equal(select({ ...closed, head: { repo: null } }), undefined);
+});
+
+test("untrusted and malformed close signals cannot select a deployment or a deletion", () => {
+  const unexpected = () => assert.fail("Unexpected GitHub API lookup");
+  for (const change of [
+    { conclusion: "failure" }, { conclusion: "skipped" }, { path: "another.yml" },
+    { event: "push", head_branch: "main" }, { event: "workflow_dispatch" },
+    { head_repository: { full_name: "fork/repo" } }, { pull_requests: [{ number: 25 }] },
+  ]) assert.equal(target({ workflow_run: { ...closedRun, ...change } }, repo, unexpected), undefined);
+  assert.equal(target({ action: "closed", pull_request: { number: 24 } }, repo, unexpected), undefined);
+  for (const display_title of ["", "pr-0", "pr-024", "pr-24\n", "pr-123456789", "../pr-24", "production"]) {
+    assert.throws(() => target({ workflow_run: { ...closedRun, display_title } }, repo, unexpected), /invalid preview/);
+  }
   assert.equal(workerName("cleanup", "24"), workerName("preview", "24"));
   for (const pr of ["", "../", "0", "-1", "prod", "24\n", "24-pr"]) {
     assert.throws(() => workerName("cleanup", pr));
