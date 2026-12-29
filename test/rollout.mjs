@@ -30,7 +30,8 @@ async function run(config, verify) {
 const production = configuration(workerName("production"), "a".repeat(32), "trips.example.com", "false");
 const paused = structuredClone(production);
 paused.vars.PUBLISH_PAUSED = "true";
-const preview = configuration(workerName("preview", "24"), "b".repeat(32), "", "false");
+const previewFor = (pr) =>
+  configuration(workerName("preview", pr), "b".repeat(32), "", "false", false, pr);
 const guide = fixture("day");
 const publish = {
   method: "POST",
@@ -53,8 +54,16 @@ try {
     assert.equal(saved.status, 200);
     assert.equal((await saved.json()).guide.version, guide.version);
   });
-  await run(preview, async (api) => {
+  await run(previewFor("24"), async (api) => {
     assert.equal((await fetch(api + "/" + first.id)).status, 404);
+    assert.equal((await fetch(api, publish)).status, 201);
+    assert.equal((await fetch(api + "/" + first.id)).status, 200);
+  });
+  await run(previewFor("25"), async (api) => {
+    assert.equal((await fetch(api + "/" + first.id)).status, 404);
+  });
+  await run(previewFor("24"), async (api) => {
+    assert.equal((await fetch(api, publish)).status, 200);
   });
   await run(production, async (api) => {
     const response = await fetch(api, publish);

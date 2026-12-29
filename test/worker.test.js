@@ -189,3 +189,30 @@ test("reject bad requests, private fields and oversized bodies before reading KV
   assert.equal(failure.status, 503);
   assert.deepEqual(await failure.json(), { error: "SERVICE_UNAVAILABLE" });
 });
+
+test("a fixed preview Worker isolates PR keys and disables its parent", async () => {
+  const { call, env, records } = setup();
+  env.TRIP_GUIDE_OWNER = "ole3021/trip-guide-h5/trip-guide-h5-preview";
+  const key = random();
+  for (const value of [undefined, "base", "", "0", "pr-0", "pr-4:", "pr-4/5"]) {
+    env.TRIP_GUIDE_PREVIEW = value;
+    assert.equal((await call("POST", { key })).status, 404);
+    assert.equal((await call("GET", { id: "a".repeat(32) })).status, 404);
+  }
+  assert.equal(records.size, 0);
+  env.TRIP_GUIDE_PREVIEW = "pr-4";
+  const { id, managementToken: token } = await (await call("POST", { key })).json();
+  assert.ok(records.has("pr-4:" + id));
+  env.TRIP_GUIDE_PREVIEW = "pr-5";
+  const headers = { "X-Trip-Guide-Preview": "pr-4" };
+  for (const method of ["GET", "PUT", "DELETE"]) {
+    assert.equal((await call(method, { id, token, headers })).status, 404);
+  }
+  assert.equal((await call("POST", { key })).status, 201);
+  assert.ok(records.has("pr-5:" + id));
+  assert.equal((await call("DELETE", { id, token })).status, 204);
+  env.TRIP_GUIDE_PREVIEW = "pr-4";
+  assert.equal((await call("GET", { id })).status, 200);
+  assert.equal((await call("POST", { key })).status, 200);
+  assert.equal(records.size, 2);
+});
