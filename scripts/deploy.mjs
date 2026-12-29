@@ -7,11 +7,18 @@ const base = JSON.parse(readFileSync(new URL("../wrangler.jsonc", import.meta.ur
 const idPattern = /^[a-f0-9]{32}$/;
 const owner = (name) => "ole3021/trip-guide-h5/" + name;
 
+const previewParent = base.name + "-preview";
+function previewName(pr) {
+  assert.match(pr, /^[1-9]\d{0,7}$/);
+  return "pr-" + pr;
+}
+
 export function workerName(channel, pr) {
   if ((channel === "production" || channel === "bootstrap") && !pr) return base.name;
+  if (channel === "bootstrap-preview" && !pr) return previewParent;
   assert.ok(["preview", "cleanup"].includes(channel));
-  assert.match(pr, /^[1-9]\d{0,7}$/);
-  return base.name + "-pr-" + pr;
+  previewName(pr);
+  return previewParent;
 }
 
 export function namespaceID(namespaces, name, productionID) {
@@ -28,8 +35,10 @@ export function namespaceID(namespaces, name, productionID) {
   return id;
 }
 
-export function configuration(name, id, hostname, paused, bootstrap = false) {
+export function configuration(name, id, hostname, paused, bootstrap = false, pr) {
   const production = name === base.name;
+  assert.ok(production || name === previewParent, "Unexpected Worker name");
+  if (production) assert.ok(!pr, "Cannot deploy a Preview on production");
   assert.match(id, idPattern);
   assert.ok(["true", "false"].includes(paused), "PUBLISH_PAUSED must be true or false");
   if (production) {
@@ -46,6 +55,7 @@ export function configuration(name, id, hostname, paused, bootstrap = false) {
   config.minify = false;
   config.upload_source_maps = false;
   config.workers_dev = !production;
+  config.preview_urls = !production;
   // Only the explicit first installation touches the zone. Subsequent deployments
   // leave the existing Custom Domain in place and require no route permissions.
   if (bootstrap && production) {
@@ -53,10 +63,20 @@ export function configuration(name, id, hostname, paused, bootstrap = false) {
     assert.equal(hostname, "trip.intloom.ai", "Review a hostname change before attaching a Custom Domain");
     config.route = { pattern: hostname, custom_domain: true };
   }
-  if (!production) config.ratelimits[0].namespace_id = String(30000000 + Number(name.split("-").at(-1)));
   config.kv_namespaces[0].id = id;
   config.vars.PUBLISH_PAUSED = paused;
   config.vars.TRIP_GUIDE_OWNER = owner(name);
+  if (!production) {
+    config.vars.TRIP_GUIDE_PREVIEW = pr ? previewName(pr) : "base";
+    config.ratelimits[0].namespace_id = String(30000000 + Number(pr || 0));
+    // Wrangler Previews inherit the top-level static assets, but need explicit
+    // variables and bindings. Use the same values for the local rehearsal.
+    if (pr) config.previews = {
+      vars: config.vars,
+      kv_namespaces: config.kv_namespaces,
+      ratelimits: config.ratelimits,
+    };
+  }
   return config;
 }
 
@@ -77,63 +97,72 @@ function cloudflare(account, token) {
   // For a local installation let Wrangler resolve its own login, including keyring storage.
   const auth = token || JSON.parse(wrangler("auth", "token", "--json")).token;
   assert.ok(auth, "Authenticate Wrangler or set CLOUDFLARE_API_TOKEN");
-  return async (path, method = "GET", data) => {
-    const raw = path.includes("/values/");
+  return async (path, method = "GET") => {
     const response = await fetch("https://api.cloudflare.com/client/v4/accounts/" + account + path, {
       method,
-      headers: {
-        Authorization: "Bearer " + auth,
-        "Content-Type": raw ? "text/plain" : "application/json",
-      },
-      body: raw ? data : JSON.stringify(data),
+      headers: { Authorization: "Bearer " + auth },
       redirect: "error",
       signal: AbortSignal.timeout(20000),
     });
-    if (response.ok && raw && method === "GET") return response.text();
     if (response.status === 204) return;
     const packet = await response.json();
     const code = packet.errors?.[0]?.code;
     if (response.status === 404 && path.endsWith("/settings") && [10007, 10090].includes(code)) return null;
+    if (response.status === 404 && path.includes("/previews/") && code === 10025) return null;
     assert.ok(response.ok && packet.success, method + " " + path + " failed with HTTP " + response.status +
       (code ? " (Cloudflare " + code + ")" : ""));
     return packet.result;
   };
 }
 
-// A matching name alone cannot authorize overwriting a Worker or destroying KV.
-// The separate marker also permits cleanup to resume after the Worker is gone.
-export async function releaseNamespace(channel, pr, productionID, api, list) {
+// CI can only deploy to a provisioned Worker with its fixed binding. A Preview
+// is a child of the preview Worker, never a Worker or KV namespace of its own.
+export async function releaseNamespace(channel, pr, productionID, api, list, previewID) {
   const name = workerName(channel, pr);
-  const settings = await api("/workers/scripts/" + name + "/settings");
-  let id = channel === "production" ? productionID : namespaceID(list(), name, productionID);
-  if (settings !== null) {
-    const bindings = settings.bindings;
-    assert.ok(bindings.some((b) => b.name === "TRIP_GUIDE_OWNER" && b.type === "plain_text" &&
-      b.text === owner(name)), "Refusing to modify a Worker without its Trip Guide owner marker");
-    assert.ok(id && bindings.some((b) => b.name === "TRIPS" && b.type === "kv_namespace" &&
-      b.namespace_id === id), "The live TRIPS binding does not match the expected KV namespace");
-  } else {
-    assert.notEqual(channel, "production", "Install the production Worker with bootstrap first");
+  assert.match(productionID, idPattern, "Set TRIPS_KV_ID to the production namespace ID");
+  const id = name === previewParent ? previewID : productionID;
+  if (name === previewParent) {
+    assert.match(previewID, idPattern, "Set TRIPS_PREVIEW_KV_ID to the preview namespace ID");
+    assert.notEqual(previewID, productionID, "Cannot use production KV for previews");
   }
-  if (name === base.name) return id;
-
-  const namespaces = "/storage/kv/namespaces";
-  const marker = (key) => namespaces + "/" + key + "/values/trip-guide-preview-owner";
-  if (id) {
-    assert.ok(await api(marker(id)) === owner(name) + "/" + id, "Refusing to modify an unmarked preview namespace");
-  } else if (channel === "preview") {
-    // Use the ID returned by create. Never mark a resource found by title after a failed create.
-    const created = await api(namespaces, "POST", { title: name + "-trips" });
-    id = namespaceID([created], name, productionID);
-    assert.match(id, idPattern);
-    await api(marker(id), "PUT", owner(name) + "/" + id);
+  if (channel === "bootstrap" || channel === "bootstrap-preview") {
+    const namespaces = list();
+    if (channel === "bootstrap-preview") namespaceID(namespaces, base.name, productionID);
+    assert.equal(namespaceID(namespaces, name, productionID), id, "Wrong bootstrap namespace");
+  }
+  const settings = await api("/workers/scripts/" + name + "/settings");
+  if (settings === null) {
+    assert.equal(channel, "bootstrap", "Install the fixed Worker before using it");
+    return id;
+  }
+  const bindings = settings.bindings;
+  const variable = (key) => bindings.find((b) => b.name === key && b.type === "plain_text")?.text;
+  const workerOwner = variable("TRIP_GUIDE_OWNER");
+  // One local migration of the original sandbox after its Worker and KV were renamed.
+  const migrating = channel === "bootstrap-preview" && workerOwner === owner(base.name + "-pr-4");
+  assert.ok(migrating || workerOwner === owner(name), "Worker owner marker mismatch");
+  assert.ok(bindings.some((b) => b.name === "TRIPS" && b.type === "kv_namespace" &&
+    b.namespace_id === id), "The live TRIPS binding does not match the expected KV namespace");
+  if (name === previewParent && !migrating) {
+    assert.equal(variable("TRIP_GUIDE_PREVIEW"), "base", "Unexpected preview parent");
   }
   if (channel === "cleanup") {
-    // Wrangler's CLI delete flag would force deletion even if another service references the Worker.
-    if (settings !== null) await api("/workers/workers/" + name, "DELETE");
-    if (id) await api(namespaces + "/" + id, "DELETE");
+    const path = "/workers/workers/" + previewParent + "/previews/" + previewName(pr);
+    // The entire pr-<number> namespace on this fixed parent belongs to this repository.
+    await api(path, "DELETE");
   }
   return id;
+}
+
+export function previewURL(record, pr) {
+  const label = previewName(pr);
+  assert.equal(record.worker_name, previewParent);
+  assert.equal(record.preview_name, label);
+  assert.ok(record.deployment_id, "Missing Preview deployment ID");
+  const expected = new RegExp("^https://" + label + "-" + previewParent + "\\.[a-z0-9-]+\\.workers\\.dev/?$");
+  const url = record.preview_urls?.find((value) => expected.test(value));
+  assert.ok(url, "Missing stable workers.dev Preview URL");
+  return new URL(url).origin;
 }
 
 async function verify(url) {
@@ -157,9 +186,10 @@ async function deploy(channel, pr, sha) {
   const name = workerName(channel, pr);
   const {
     CLOUDFLARE_ACCOUNT_ID: account, CLOUDFLARE_API_TOKEN: token,
-    TRIPS_KV_ID: productionID, TRIPS_HOSTNAME: hostname, PUBLISH_PAUSED: paused,
+    TRIPS_KV_ID: productionID, TRIPS_PREVIEW_KV_ID: previewID, TRIPS_HOSTNAME: hostname, PUBLISH_PAUSED: paused,
   } = process.env;
-  if (channel === "bootstrap") assert.ok(!process.env.GITHUB_ACTIONS, "Bootstrap must run locally");
+  if (channel === "bootstrap" || channel === "bootstrap-preview")
+    assert.ok(!process.env.GITHUB_ACTIONS, "Bootstrap must run locally");
   if (process.env.GITHUB_ACTIONS && (!account || !token)) {
     if (channel === "production") throw new Error("Missing Cloudflare production credentials");
     return report("::warning::Skipped " + channel + " because Cloudflare preview credentials are missing.");
@@ -167,24 +197,33 @@ async function deploy(channel, pr, sha) {
   assert.match(account, idPattern, "Select an explicit CLOUDFLARE_ACCOUNT_ID");
   if (channel !== "cleanup") assert.match(sha, /^[a-f0-9]{40}$/);
   const id = await releaseNamespace(channel, pr, productionID, cloudflare(account, token),
-    () => JSON.parse(wrangler("kv", "namespace", "list")));
-  if (channel === "cleanup") return report("Preview resources absent or removed for " + name);
-  const config = configuration(name, id, hostname, paused || "false", channel === "bootstrap");
+    () => JSON.parse(wrangler("kv", "namespace", "list")), previewID);
+  if (channel === "cleanup") return report("Named Preview absent or removed for " + name + "/" + previewName(pr));
+  const config = configuration(name, id, hostname, paused || "false", channel === "bootstrap", pr);
   mkdirSync(".wrangler", { recursive: true });
   const directory = mkdtempSync(".wrangler/release-");
   try {
     const path = directory + "/wrangler.json";
     writeFileSync(path, JSON.stringify(config));
     process.env.WRANGLER_OUTPUT_FILE_PATH = directory + "/output.jsonl";
-    console.log(wrangler("deploy", "--config", path, "--tag", sha.slice(0, 12)));
+    const preview = channel === "preview";
+    const args = preview
+      ? ["preview", "--name", previewName(pr), "--worker-name", previewParent, "--ignore-base-config"]
+      : ["deploy"];
+    console.log(wrangler(...args, "--config", path, "--tag", sha.slice(0, 12)));
     const records = readFileSync(process.env.WRANGLER_OUTPUT_FILE_PATH, "utf8").trim().split("\n").map(JSON.parse);
-    const deployed = records.findLast((item) => item.type === "deploy");
+    const deployed = records.findLast((item) => item.type === args[0]);
     assert.equal(deployed.worker_name, name);
-    assert.ok(deployed.version_id);
-    const url = name === base.name ? "https://" + hostname :
-      "https://" + deployed.targets[0].replace(/^https:\/\//, "").replace(/\/$/, "");
-    if (channel === "preview") assert.match(url, new RegExp("^https://" + name + "\\.[a-z0-9-]+\\.workers\\.dev$"));
-    report([name, sha, deployed.version_id, url].join(" · "));
+    const version = preview ? deployed.deployment_id : deployed.version_id;
+    assert.ok(version);
+    let url;
+    if (preview) url = previewURL(deployed, pr);
+    else if (name === base.name) url = "https://" + hostname;
+    else {
+      url = "https://" + deployed.targets[0].replace(/^https:\/\//, "").replace(/\/$/, "");
+      assert.match(url, new RegExp("^https://" + name + "\\.[a-z0-9-]+\\.workers\\.dev$"));
+    }
+    report([name, sha, version, url].join(" · "));
     await verify(url);
     report("Verified sw.js matches the CI artifact.");
     if (process.env.GITHUB_OUTPUT) appendFileSync(process.env.GITHUB_OUTPUT, "url=" + url + "\n");

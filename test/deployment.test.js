@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { target } from "../scripts/deploy-target.mjs";
-import { configuration, namespaceID, releaseNamespace, workerName } from "../scripts/deploy.mjs";
+import { configuration, namespaceID, previewURL, releaseNamespace, workerName } from "../scripts/deploy.mjs";
 
 const repo = "owner/trip-guide-h5";
 const sha = "a".repeat(40);
@@ -63,14 +63,16 @@ test("production requires a pinned namespace and hostname, previews cannot bind 
   const list = [{ id: namespace, title: prod + "-trips" }, { id: testID, title: preview + "-trips" }];
   assert.equal(namespaceID(list, preview, namespace), testID);
   assert.equal(namespaceID(list, prod, namespace), namespace);
-  assert.equal(namespaceID(list, workerName("preview", "25"), namespace), undefined);
+  assert.equal(workerName("preview", "25"), preview);
+  assert.equal(preview, "trip-guide-h5-preview");
   assert.throws(() => namespaceID(list, prod, testID));
   assert.throws(() => namespaceID(list, prod, ""));
   assert.throws(() => namespaceID(list, preview, testID));
 
   const host = "trip.intloom.ai";
   const live = configuration(prod, namespace, host, "true");
-  const trial = configuration(preview, testID, host, "false");
+  const parent = configuration(preview, testID, host, "false");
+  const trial = configuration(preview, testID, host, "false", false, "24");
   assert.equal(live.route, undefined);
   assert.equal(live.routes, undefined);
   assert.deepEqual(configuration(prod, namespace, host, "true", true).route,
@@ -78,6 +80,20 @@ test("production requires a pinned namespace and hostname, previews cannot bind 
   for (const existing of ["intloom.ai", "www.intloom.ai", "other.example.com"])
     assert.throws(() => configuration(prod, namespace, existing, "true", true), /hostname change/);
   assert.equal(live.workers_dev, false);
+  assert.equal(live.preview_urls, false);
+  assert.equal(live.vars.TRIP_GUIDE_PREVIEW, undefined);
+  assert.equal(live.previews, undefined);
+  assert.equal(parent.vars.TRIP_GUIDE_PREVIEW, "base");
+  assert.equal(parent.preview_urls, true);
+  assert.equal(parent.previews, undefined);
+  assert.equal(trial.assets.binding, "ASSETS");
+  assert.equal(trial.previews.vars.TRIP_GUIDE_PREVIEW, "pr-24");
+  assert.deepEqual(trial.previews.kv_namespaces, [{ binding: "TRIPS", id: testID }]);
+  assert.deepEqual(trial.previews.ratelimits, trial.ratelimits);
+  assert.notEqual(trial.previews.ratelimits[0].namespace_id,
+    configuration(preview, testID, host, "false", false, "25").previews.ratelimits[0].namespace_id);
+  assert.throws(() => configuration(prod, namespace, host, "true", false, "24"));
+  assert.throws(() => configuration("unrelated", testID, host, "true"));
   assert.equal(live.vars.PUBLISH_PAUSED, "true");
   assert.equal(trial.route, undefined);
   assert.equal(trial.workers_dev, true);
@@ -92,16 +108,14 @@ test("production requires a pinned namespace and hostname, previews cannot bind 
 
 const liveID = "a".repeat(32);
 const previewID = "b".repeat(32);
-const previewName = "trip-guide-h5-pr-24";
+const previewName = "trip-guide-h5-preview";
 const previewKV = { title: previewName + "-trips", id: previewID };
 const settingsPath = "/workers/scripts/" + previewName + "/settings";
-const kvPath = "/storage/kv/namespaces/" + previewID;
-const markerPath = kvPath + "/values/trip-guide-preview-owner";
 
 function settings(name, id) {
   const config = configuration(name, id, "trip.intloom.ai", "true");
   return { bindings: [
-    { type: "plain_text", name: "TRIP_GUIDE_OWNER", text: config.vars.TRIP_GUIDE_OWNER },
+    ...Object.entries(config.vars).map(([name, text]) => ({ type: "plain_text", name, text })),
     { type: "kv_namespace", name: "TRIPS", namespace_id: config.kv_namespaces[0].id },
   ] };
 }
@@ -124,56 +138,78 @@ test("routine production checks just the installed Worker and its pinned binding
   await assert.rejects(releaseNamespace("bootstrap", "", liveID, () => ({ bindings: [] }), initial), /owner/);
 });
 
-test("a preview records ownership on creation and can retry after either partial operation", async () => {
-  let worker = null, kv, marker;
-  let interrupt = true;
-  const calls = [];
-  const api = async (path, method = "GET", data) => {
-    calls.push(method + " " + path);
-    if (path === settingsPath) return worker;
-    if (method === "POST") {
-      assert.equal(path, "/storage/kv/namespaces");
-      assert.deepEqual(data, { title: previewKV.title });
-      kv = previewKV;
-      return kv;
-    }
-    if (path === markerPath && method === "PUT") marker = data;
-    if (path === markerPath && method === "GET") return marker;
-    if (path === "/workers/workers/" + previewName && method === "DELETE") worker = null;
-    if (path === kvPath && method === "DELETE") {
-      if (interrupt) throw new Error("interrupted");
-      kv = undefined;
-    }
-  };
-  const run = (channel) => releaseNamespace(channel, "24", liveID, api, () => kv ? [kv] : []);
-  assert.equal(await run("preview"), previewID);
-  assert.equal(marker, "ole3021/trip-guide-h5/" + previewName + "/" + previewID);
-  assert.equal(await run("preview"), previewID);
-  worker = settings(previewName, previewID);
-  assert.equal(await run("preview"), previewID);
-  assert.equal(calls.filter((line) => line.startsWith("POST")).length, 1);
-  await assert.rejects(run("cleanup"), /interrupted/);
-  assert.deepEqual(calls.slice(-2), ["DELETE /workers/workers/" + previewName, "DELETE " + kvPath]);
-  assert.equal(worker, null);
-  interrupt = false;
-  assert.equal(await run("cleanup"), previewID);
-  assert.deepEqual(calls.slice(-3), ["GET " + settingsPath, "GET " + markerPath, "DELETE " + kvPath]);
-  assert.equal(await run("cleanup"), undefined);
-  assert.equal(calls.at(-1), "GET " + settingsPath);
+test("only local bootstrap can migrate the named sandbox with its original binding", async () => {
+  const productionKV = { title: "trip-guide-h5-trips", id: liveID };
+  const list = () => [previewKV, productionKV];
+  const old = { bindings: [
+    { type: "plain_text", name: "TRIP_GUIDE_OWNER", text: "ole3021/trip-guide-h5/trip-guide-h5-pr-4" },
+    { type: "kv_namespace", name: "TRIPS", namespace_id: previewID },
+  ] };
+  const bootstrap = (reader, names = list) =>
+    releaseNamespace("bootstrap-preview", "", liveID, reader, names, previewID);
+  assert.equal(await bootstrap(() => old), previewID);
+  assert.equal(await bootstrap(() => settings(previewName, previewID)), previewID);
+  await assert.rejects(bootstrap(() => old, () => [productionKV]), /Wrong bootstrap/);
+  await assert.rejects(bootstrap(() => old, () => [previewKV]), /Wrong production/);
+  await assert.rejects(bootstrap(() => null), /fixed Worker/);
+  for (const channel of ["preview", "cleanup"]) {
+    await assert.rejects(releaseNamespace(channel, "4", liveID, () => old, list, previewID), /owner/);
+  }
+  old.bindings[1].namespace_id = liveID;
+  await assert.rejects(bootstrap(() => old), /TRIPS binding/);
+  old.bindings[0].text = "ole3021/trip-guide-h5/trip-guide-h5-pr-5";
+  await assert.rejects(bootstrap(() => old), /owner/);
 });
 
-test("a name collision, missing marker or binding mismatch never permits a change", async () => {
+test("CI addresses the fixed Worker and closes only the named Preview, even on retry", async () => {
+  const calls = [];
+  const api = async (path, method = "GET") => {
+    calls.push(method + " " + path);
+    if (path === settingsPath) return settings(previewName, previewID);
+    return null;
+  };
+  const list = () => assert.fail("Preview CI must not enumerate namespaces");
+  const run = (channel, pr) => releaseNamespace(channel, pr, liveID, api, list, previewID);
+  assert.equal(await run("preview", "24"), previewID);
+  assert.equal(await run("preview", "25"), previewID);
+  await run("cleanup", "24");
+  await run("cleanup", "24");
+  const read = "GET " + settingsPath;
+  const deletion = "DELETE /workers/workers/trip-guide-h5-preview/previews/pr-24";
+  assert.deepEqual(calls, [read, read, read, deletion, read, deletion]);
+});
+
+test("missing parent, mismatched owner, unsafe mode or wrong namespace blocks all mutations", async () => {
+  const wrongMode = settings(previewName, previewID);
+  wrongMode.bindings.find((b) => b.name === "TRIP_GUIDE_PREVIEW").text = "pr-24";
+  const list = () => assert.fail("CI must not enumerate KV");
   for (const channel of ["preview", "cleanup"]) {
-    for (const worker of [null, { bindings: [] }, settings("other", previewID),
-      settings(previewName, liveID), settings(previewName, previewID)]) {
-      const calls = [];
-      const api = async (path, method = "GET") => {
-        calls.push(method);
-        return path === settingsPath ? worker : "other-project";
+    for (const worker of [null, { bindings: [] }, settings("trip-guide-h5", liveID),
+      settings(previewName, liveID), wrongMode]) {
+      const api = (path, method = "GET") => {
+        assert.equal(path, settingsPath);
+        assert.equal(method, "GET");
+        return worker;
       };
-      await assert.rejects(releaseNamespace(channel, "24", liveID, api, () => [previewKV]),
-        /unmarked|owner|TRIPS binding/);
-      assert.ok(calls.every((method) => method === "GET"));
+      await assert.rejects(releaseNamespace(channel, "24", liveID, api, list, previewID),
+        /fixed Worker|owner|TRIPS binding|preview parent/);
     }
+    const forbidden = () => assert.fail("Unsafe namespace IDs must stop before network access");
+    await assert.rejects(releaseNamespace(channel, "24", liveID, forbidden, list, liveID), /production KV/);
+    await assert.rejects(releaseNamespace(channel, "24", liveID, forbidden, list), /TRIPS_PREVIEW_KV_ID/);
+    await assert.rejects(releaseNamespace(channel, "24", "", forbidden, list, previewID), /TRIPS_KV_ID/);
   }
+});
+
+test("publish a stable Preview URL for the correct parent and PR only", () => {
+  const url = "https://pr-24-trip-guide-h5-preview.example.workers.dev";
+  const record = {
+    worker_name: previewName, preview_name: "pr-24", deployment_id: "example",
+    preview_urls: [url + "/"], deployment_urls: ["https://unique.example.workers.dev"],
+  };
+  assert.equal(previewURL(record, "24"), url);
+  assert.throws(() => previewURL(record, "25"));
+  assert.throws(() => previewURL({ ...record, worker_name: "trip-guide-h5" }, "24"));
+  for (const invalid of [url + ".other.com", url.replace("pr-24-", ""), url.replace("pr-24-", "pr-25-")])
+    assert.throws(() => previewURL({ ...record, preview_urls: [invalid] }, "24"));
 });

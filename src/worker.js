@@ -70,6 +70,9 @@ async function api(request, env, url, id) {
     if (!(await env.PUBLISH_LIMITER.limit({ key })).success) return fail(429, "RATE_LIMITED", 60);
   }
 
+  // The trusted deployment sets the PR number. Ignore request headers, path
+  // parameters and user-provided keys when choosing the preview's prefix.
+  const prefix = env.TRIP_GUIDE_PREVIEW ? env.TRIP_GUIDE_PREVIEW + ":" : "";
   const store = env.TRIPS;
   if (method === "POST") {
     // The Loom sends a fresh private 256-bit random value per publication.
@@ -81,7 +84,7 @@ async function api(request, env, url, id) {
     const { guide, timeZone } = input;
     const tripId = (await digest("trip:" + nonce)).slice(0, 32);
     const managementToken = await digest("manage:" + nonce);
-    const existing = await store.get(tripId, "json");
+    const existing = await store.get(prefix + tripId, "json");
     const now = Date.now();
     const initial = guide.version + "/" + timeZone;
     if (existing) {
@@ -99,13 +102,13 @@ async function api(request, env, url, id) {
       expiresAt: iso(expires),
       timeZone,
     };
-    await save(store, tripId, { meta, initial, guide, tokenHash: await digest(managementToken) }, expires);
+    await save(store, prefix + tripId, { meta, initial, guide, tokenHash: await digest(managementToken) }, expires);
     return json({ ...meta, url: url.origin + "/t/" + tripId, managementToken }, 201);
   }
 
   const token = /^Bearer ([a-f0-9]{64})$/i.exec(request.headers.get("Authorization") ?? "")?.[1];
   if (method !== "GET" && !token) return fail(401, "TOKEN_REQUIRED");
-  const record = await store.get(id, "json");
+  const record = await store.get(prefix + id, "json");
   if (!record) return fail(404, "NOT_FOUND", 5);
   if (record.deleted) {
     // A previous 204 may have been lost in transit.
@@ -121,7 +124,7 @@ async function api(request, env, url, id) {
   const expires = Date.parse(meta.expiresAt);
   if (method === "DELETE") {
     // Only the digest survives until expiry. A delayed create retry cannot revive this link.
-    await save(store, id, { deleted: true, tokenHash: record.tokenHash }, expires);
+    await save(store, prefix + id, { deleted: true, tokenHash: record.tokenHash }, expires);
     return new Response(null, { status: 204, headers });
   }
   const input = await publication(request);
@@ -129,13 +132,16 @@ async function api(request, env, url, id) {
   if (record.guide.version !== input.guide.version || meta.timeZone !== input.timeZone) {
     meta.updatedAt = iso(Date.now());
     meta.timeZone = input.timeZone;
-    await save(store, id, { ...record, guide: input.guide }, expires);
+    await save(store, prefix + id, { ...record, guide: input.guide }, expires);
   }
   return json({ ...meta, url: link });
 }
 
 export default {
   async fetch(request, env) {
+    // The fixed preview parent must never serve guides or accept publications.
+    if ((env.TRIP_GUIDE_PREVIEW !== undefined || env.TRIP_GUIDE_OWNER?.endsWith("/trip-guide-h5-preview")) &&
+      !/^pr-[1-9]\d{0,7}$/.test(env.TRIP_GUIDE_PREVIEW ?? "")) return fail(404, "NOT_FOUND");
     const url = new URL(request.url);
     if (url.pathname.startsWith("/t/") && request.method === "GET") {
       const shell = await env.ASSETS.fetch(new URL("/", url));

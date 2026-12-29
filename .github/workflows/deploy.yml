@@ -60,6 +60,7 @@ jobs:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           TRIPS_HOSTNAME: ${{ vars.TRIPS_HOSTNAME }}
           TRIPS_KV_ID: ${{ vars.TRIPS_KV_ID }}
+          TRIPS_PREVIEW_KV_ID: ${{ vars.TRIPS_PREVIEW_KV_ID }}
           PUBLISH_PAUSED: ${{ vars.PUBLISH_PAUSED }}
           CHANNEL: ${{ steps.target.outputs.channel }}
           PR: ${{ steps.target.outputs.pr }}
