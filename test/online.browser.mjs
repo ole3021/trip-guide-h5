@@ -19,6 +19,16 @@ const browser =
     : await chromium.launch({ executablePath: process.env.CHROMIUM_EXECUTABLE_PATH });
 const { origin, close } = await launchWorker();
 try {
+  for (const [path, policy] of [
+    ["/", "public, max-age=0, must-revalidate, no-transform"],
+    ["/sw.js", "no-cache"],
+    ["/" + reader, "public, max-age=31536000, immutable"],
+  ]) {
+    const response = await fetch(origin + path);
+    assert.equal(response.status, 200);
+    assert.equal(response.headers.get("Cache-Control"), policy);
+    await response.body.cancel();
+  }
   const guide = fixture("day");
   const key = randomBytes(32).toString("hex");
   const api = origin + "/api/trips";
@@ -51,6 +61,7 @@ try {
       errors.push(request.url());
   });
   const opened = await page.goto(url);
+  assert.equal(opened.headers()["cache-control"], "private, no-store, no-transform");
   assert.match(opened.headers()["x-robots-tag"], /noindex/);
   assert.match(opened.headers()["content-security-policy"], /script-src 'self'/);
   assert.ok(!(await opened.text()).includes(guide.title));
@@ -60,7 +71,7 @@ try {
   await page.locator('[data-action="day:2"]').click();
   await page.evaluate(() => navigator.serviceWorker.ready.then(() => true));
   await page.waitForFunction(
-    async (url) => navigator.serviceWorker.controller && !!(await caches.match(url)),
+    async (url) => navigator.serviceWorker.controller?.state === "activated" && !!(await caches.match(url)),
     endpoint,
   );
   const stored = await page.evaluate(async (url) => (await caches.match(url)).text(), endpoint);
@@ -74,7 +85,7 @@ try {
   await offline.locator(".cached").waitFor();
   assert.equal(await offline.locator('.datebtn[aria-pressed="true"]').getAttribute("data-action"), "day:2");
   await offline.goto(origin + "/t/" + "0".repeat(32));
-  assert.match(await offline.locator(".link-status p").innerText(), /没有可用的离线副本/);
+  await offline.locator(".link-status p").filter({ hasText: "没有可用的离线副本" }).waitFor();
   const expiredId = "1".repeat(32);
   await offline.evaluate(async ({ endpoint, expiredId }) => {
     const cache = await caches.open("trip-public-v3");
@@ -85,7 +96,7 @@ try {
     localStorage.setItem("trip-guide:day:" + expiredId, "old");
   }, { endpoint, expiredId });
   await offline.goto(origin + "/t/" + expiredId);
-  assert.match(await offline.locator(".link-status h1").innerText(), /已过期/);
+  await offline.locator(".link-status h1").filter({ hasText: "已过期" }).waitFor();
   assert.equal(await offline.locator(".journal").count(), 0);
   assert.equal(await offline.evaluate(async (id) => !!(await caches.match("/api/trips/" + id)), expiredId), false);
   assert.equal(await offline.evaluate((id) => localStorage.getItem("trip-guide:day:" + id), expiredId), null);
@@ -130,7 +141,7 @@ try {
   await wait(1100);
   assert.equal((await fetch(endpoint, { method: "DELETE", headers: authorized })).status, 204);
   await page.reload();
-  assert.match(await page.locator(".link-status p").innerText(), /过期或被删除/);
+  await page.locator(".link-status p").filter({ hasText: "过期或被删除" }).waitFor();
   assert.equal(await page.evaluate(async (url) => !!(await caches.match(url)), endpoint), false);
   assert.equal(await page.evaluate((id) => localStorage.getItem("trip-guide:day:" + id), id), null);
   assert.deepEqual(errors, []);

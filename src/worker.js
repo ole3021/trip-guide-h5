@@ -141,6 +141,7 @@ export default {
       const shell = await env.ASSETS.fetch(new URL("/", url));
       const response = new Response(shell.body, shell);
       for (const [key, value] of Object.entries(headers)) response.headers.set(key, value);
+      response.headers.append("Cache-Control", "no-transform");
       return response;
     }
     const match = /^\/api\/trips(?:\/([a-f0-9]{32}))?$/.exec(url.pathname);
