@@ -5,19 +5,22 @@ GitHub Actions owns releases. Leave Cloudflare Workers Builds disconnected. The 
 ## Prepare the existing Cloudflare account
 
 1. Check the account ID, Workers plan, available [Workers limits](https://developers.cloudflare.com/workers/platform/limits/) and [KV limits](https://developers.cloudflare.com/kv/platform/limits/). Register a workers.dev subdomain for previews. Reserve the `trip-guide-h5-pr-<number>` Worker names and matching `-trips` KV names exclusively for this repository. Closing a PR deletes those resources.
-2. Create a dedicated KV namespace named `trip-guide-h5-trips` for production. Record its ID. Choose an unused [custom hostname](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) in an active zone owned by the account. Check DNS records and existing routes first. Wrangler attaches that hostname on production deploy.
+2. Create a dedicated KV namespace named `trip-guide-h5-trips` for production. Record its ID. Check that the [custom hostname](https://developers.cloudflare.com/workers/configuration/routing/custom-domains/) `trip.intloom.ai` is free in the active zone. Inspect existing DNS records, Worker routes and redirects before bootstrap. An unattended Wrangler domain deployment may replace a conflicting record.
 3. In GitHub, create `preview` and `production` environments. Restrict each to deployments from the `main` branch. No manual reviewer is required. Store deployment credentials as **environment secrets** with separate scoped API tokens. Keep account-wide credentials out of repository secrets, check workflows, client bundles and Loom packages.
-4. Configure the following settings. Production release requires the exact namespace title and ID plus a confirmed hostname. Run the production deployment again after correcting missing settings.
+4. Use the [Workers permission scopes](https://developers.cloudflare.com/workers/authorization/workers/) below. Complete the one-time installation before configuring the routine production token. Rerun the production deployment after correcting missing settings.
 
 | Setting | Location | Value |
 | --- | --- | --- |
 | `CLOUDFLARE_ACCOUNT_ID` | Secret in each environment | Selected account ID |
-| `CLOUDFLARE_API_TOKEN` | Secret in each environment | Limit to the selected account. Grant Workers Scripts edit and Workers KV Storage edit. For production, grant zone read and Workers Routes edit for the selected zone. |
-| `TRIPS_KV_ID` | Production variable | ID of `trip-guide-h5-trips` |
-| `TRIPS_HOSTNAME` | Production variable | Hostname only, without protocol, path or wildcard |
+| `CLOUDFLARE_API_TOKEN` | Production secret | Worker Editor scoped to the existing `trip-guide-h5` Worker. Regular deployments preserve the Custom Domain and check the live binding without listing namespaces. |
+| `CLOUDFLARE_API_TOKEN` | Preview secret | The selected account's Workers creation and deletion privileges and Workers KV Storage edit. No zone permissions. |
+| `TRIPS_KV_ID` | Variable in both environments | ID of `trip-guide-h5-trips`. Preview uses this only to reject a production binding. |
+| `TRIPS_HOSTNAME` | Production variable | `trip.intloom.ai` |
 | `PUBLISH_PAUSED` | Optional variable in either environment | `true` stops new publications on the next deployment. Default `false`. |
 
 A preview Worker has no production bindings or Cloudflare credentials. Account-level management tokens can have broader access than the running Worker. Protect `main`, review workflow changes and restrict who can edit environments. Preview URLs are public. Use only synthetic guides for testing.
+
+The release script checks the live `TRIP_GUIDE_OWNER` variable and `TRIPS` binding before updating or deleting an existing Worker. For previews it also stores a `trip-guide-preview-owner` key outside the valid guide ID space in each new KV namespace. A retry can recognize this namespace after a partial release or cleanup. A missing or mismatched marker blocks reuse and deletion. Allow time for KV replication and inspect the resource history and bindings if a retry still fails. Never adopt or delete a resource based on its name alone. These checks prevent accidental collisions. They do not restrict the underlying token's privileges.
 
 ## How changes reach Cloudflare
 
@@ -37,9 +40,19 @@ node_modules/.bin/wrangler deploy --dry-run --outdir dist/worker --upload-source
 node test/rollout.mjs
 ```
 
-For the first preview before the workflow reaches `main`, an authorized maintainer can run `node scripts/deploy.mjs preview "$PR_NUMBER" "$(git rev-parse HEAD)"` after those commands on a clean, reviewed PR head. Select the account explicitly with `CLOUDFLARE_ACCOUNT_ID` and authenticate Wrangler first. This creates public resources. If automatic cleanup is unavailable, delete only that PR's Worker and KV in the dashboard after closing.
+For a manual preview, select `CLOUDFLARE_ACCOUNT_ID` explicitly, authenticate Wrangler and run `node scripts/deploy.mjs preview "$PR_NUMBER" "$(git rev-parse HEAD)"` after those commands on a clean, reviewed PR head. This creates public resources. If automatic cleanup is unavailable, verify that the PR is closed and run `node scripts/deploy.mjs cleanup "$PR_NUMBER"` from a trusted checkout.
 
 On the preview, publish a synthetic undated guide through Trip Guide. Verify the link and expiry, re-open offline, update the same link and delete the guide. Check that an unauthorized update fails. Allow at least one second between writes to a key and allow time for [KV replication](https://developers.cloudflare.com/kv/concepts/how-kv-works/). Verify that the preview ID is absent in production when production is available. Check a representative publication against the account's CPU limit.
+
+### One-time production installation
+
+After a successful preview, build and verify the intended production commit as above. Set `CLOUDFLARE_ACCOUNT_ID`, `TRIPS_KV_ID` and `TRIPS_HOSTNAME` in the local environment. Authenticate Wrangler with permission to create the Worker, list KV namespaces and configure the Custom Domain on the selected zone. Run the following local command only after verifying that the hostname is available.
+
+```sh
+PUBLISH_PAUSED=true node scripts/deploy.mjs bootstrap '' "$(git rev-parse HEAD)"
+```
+
+Bootstrap verifies the production namespace title and ID, deploys the Worker and attaches the hostname. Check HTTPS, the deployed version, and rejection of new publications while paused. Configure the production environment and scoped token. Use a checked production release to enable new publications and repeat the synthetic test. Routine releases supply the managed variables explicitly. Keep `PUBLISH_PAUSED` in sync with GitHub because a dashboard-only change is overwritten on the next deployment.
 
 ## Monitor and pause
 
