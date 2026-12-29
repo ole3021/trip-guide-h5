@@ -1,0 +1,28 @@
+{
+  "$schema": "./node_modules/wrangler/config-schema.json",
+  "name": "trip-guide-h5",
+  "main": "src/worker.js",
+  "compatibility_date": "2026-12-17",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "minify": true,
+  "assets": {
+    "directory": "./dist/site",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*", "/t/*"]
+  },
+  "kv_namespaces": [
+    { "binding": "TRIPS", "id": "local-trips" }
+  ],
+  "ratelimits": [
+    { "name": "PUBLISH_LIMITER", "namespace_id": "29261200", "simple": { "limit": 12, "period": 60 } }
+  ],
+  "vars": { "PUBLISH_PAUSED": "false" },
+  "observability": {
+    "enabled": true,
+    "redact_query_string": true,
+    "logs": { "enabled": true, "invocation_logs": false },
+    "traces": { "enabled": false }
+  }
+}

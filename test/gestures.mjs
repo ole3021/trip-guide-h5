@@ -52,6 +52,22 @@ try {
   await page.locator("#overlay").waitFor({ state: "hidden" });
   assert.deepEqual(errors, []);
   console.log("Pointer preview, carousel, drag, keyboard undo and sheet dismiss passed");
+  if (browser.browserType().name() === "chromium") {
+    // Mouse drags cannot catch the browser taking over a swipe to scroll.
+    const session = await page.context().newCDPSession(page);
+    const touch = (type, x) => session.send("Input.dispatchTouchEvent", {
+      type,
+      touchPoints: type === "touchEnd" ? [] : [{ x, y }],
+    });
+    await touch("touchStart", 126);
+    for (let x = 136; x < 260; x += 10) await touch("touchMove", x);
+    await touch("touchEnd");
+    await page.locator('#overlay[data-kind="choices"]').waitFor();
+    assert.deepEqual(await list(), initial);
+    await press("close");
+    assert.deepEqual(errors, []);
+    console.log("Touch swipe opens choices without committing a change");
+  }
 } finally {
   await close();
 }

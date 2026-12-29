@@ -56,6 +56,9 @@ try {
   const pin = (id) => page.locator('[data-place="' + id + '"]');
   const tools = page.locator(".tools button");
   const scale = () => page.locator(".scale").textContent();
+  // Online readers show the markers even before the optional street extract arrives.
+  assert.equal((await show()).osm, false);
+  await page.evaluate(tile => window.api.setBasemap(tile), tile);
   const info = await show(guide, 1, "pingtan");
   assert.deepEqual(info, { count: 3, osm: true, system: "WGS84", mixed: false });
   assert.deepEqual(await labels(), ["pingjiang", "pingtan", "subo"]);

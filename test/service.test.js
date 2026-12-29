@@ -93,6 +93,26 @@ test("import preserves input bytes, embeds text safely and never overwrites a sa
   assert.equal(await readFile(saved, "utf8"), original);
 });
 
+test("imports internationalized public sources and rejects local sources", async (t) => {
+  const { start, directory } = await setup(t);
+  const { origin } = await start();
+  const withHost = (host) => {
+    const sources = structuredClone(suzhou.sources);
+    sources[0].url = "https://" + host + "/参观须知";
+    return revised({ sources });
+  };
+  const guide = withHost("博物馆.中国");
+  const response = await post(origin, JSON.stringify(guide));
+  assert.equal(response.status, 200);
+  const { url } = await response.json();
+  assert.deepEqual(await page(origin + url), guide);
+  for (const host of ["localhost", "127.0.0.1", "private.lan", "private.home.arpa", "内网.local"]) {
+    const rejected = await post(origin, JSON.stringify(withHost(host)));
+    assert.equal(rejected.status, 400, host);
+  }
+  assert.deepEqual((await readdir(directory)).sort(), [suzhou.version + ".json", guide.version + ".json"].sort());
+});
+
 test("invalid JSON, stale digests, broken references and private fields are never stored", async (t) => {
   const { directory, start } = await setup(t);
   const { origin } = await start();

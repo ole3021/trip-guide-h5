@@ -1,5 +1,6 @@
 import { guideSchema } from "./reader.js";
 import * as share from "./share.js";
+import { publicLink } from "./reader-tools.js";
 import * as TripMap from "./map.js";
 import { presentation } from "./presentation.js";
 import { views, esc, ico, button, ib, same } from "./views.js";
@@ -11,12 +12,8 @@ const clone = (rows) => rows.map((g) => g.slice());
 
 const reduced = matchMedia("(prefers-reduced-motion: reduce)");
 
-const guide = guideSchema.parse(JSON.parse($("#guide").textContent));
-const model = presentation(guide);
-const { row, activity, places } = model;
-const originalRows = guide.groups.map((t) => t.selected);
 const onDisk = location.protocol === "file:";
-const shareBase = onDisk ? location.href : new URL("/g/" + guide.version, location.href).href;
+let guide, model, row, activity, places, originalRows, shareBase, online;
 let allRows,
   openedRows,
   received,
@@ -43,9 +40,28 @@ const screen = () =>
     sheet: current(),
     canUndo: undoList.length > 0,
     onDisk,
+    online,
     shareBase,
   });
 const current = () => stack.at(-1);
+
+function savedDay() {
+  if (!online) return -1;
+  try {
+    const id = localStorage.getItem("trip-guide:day:" + online.id);
+    return guide.groups.findIndex((group) => group.id === id);
+  } catch {
+    return -1;
+  }
+}
+function rememberDay() {
+  if (!online) return;
+  try {
+    localStorage.setItem("trip-guide:day:" + online.id, guide.groups[index].id);
+  } catch {
+    // Reading still works when persistence is unavailable.
+  }
+}
 
 function readEntry() {
   let rows, error;
@@ -71,7 +87,8 @@ function readEntry() {
   view = "list";
   editing = false;
   const first = openedRows.findIndex((ids, i) => !same(ids, originalRows[i]));
-  index = first >= 0 ? first : guide.example && guide.groups.length > 1 ? 1 : 0;
+  const resume = savedDay();
+  index = first >= 0 ? first : resume >= 0 ? resume : guide.example && guide.groups.length > 1 ? 1 : 0;
 
   document.title = guide.title + " · 旅行指南";
   render("view");
@@ -105,14 +122,20 @@ function motion(el, type, sign = 1) {
     opts,
   );
 }
-function setDay(n) {
+function setDay(n, detail) {
   const dir = Math.sign(n - index);
   notice.hidden = true;
   index = n;
+  rememberDay();
   editing = false;
-  closePanel(false);
+  if (detail) {
+    // Keep the previous search page on the sheet stack for Back.
+    view = "list";
+    readingY = 0;
+  } else closePanel(false);
   render("day", dir);
   window.scrollTo({ top: 0, behavior: "instant" });
+  if (detail) open("detail", { id: detail });
 }
 function edit(mutator, message, focusId = null) {
   const old = clone(allRows),
@@ -145,6 +168,7 @@ function undo() {
   openedRows = u.openedRows;
   received = u.received;
   index = u.day;
+  rememberDay();
   editing = editing && !!active().length;
   closePanel(false);
   render();
@@ -198,6 +222,8 @@ function render(anim = "", sign = 1) {
       bounds = bar.getBoundingClientRect();
     if (rect.right > bounds.right) bar.scrollLeft += rect.right - bounds.right;
     if (rect.left < bounds.left) bar.scrollLeft += rect.left - bounds.left;
+    if (rect.bottom > bounds.bottom) bar.scrollTop += rect.bottom - bounds.bottom;
+    if (rect.top < bounds.top) bar.scrollTop += rect.top - bounds.top;
   }
   if ($("#mini")) {
     const stats = TripMap.thumbnail($("#mini"), guide, index, active());
@@ -221,6 +247,7 @@ function previewLocation(id) {
   const select = (placeId) => {
     const where = places[placeId];
     label.textContent = where.name + " · " + where.location;
+    $("#spot-actions").innerHTML = screen().placeActions(where);
     const shadow = host.firstElementChild.shadowRoot;
     for (const pin of shadow.querySelectorAll("[data-place]")) {
       pin.setAttribute("aria-pressed", String(pin.dataset.place === placeId));
@@ -353,7 +380,8 @@ function manualCopy(text) {
   input.focus();
   input.select();
 }
-async function clipboard(text, isCode) {
+async function clipboard(text, message) {
+  const output = $("#copyfeedback");
   let ok = false;
   try {
     await navigator.clipboard.writeText(text);
@@ -370,8 +398,22 @@ async function clipboard(text, isCode) {
     } catch {}
     helper.remove();
   }
+  if (!output?.isConnected) return;
   if (!ok) return manualCopy(text);
-  if ($("#copyfeedback")) $("#copyfeedback").textContent = isCode ? "分享码已复制" : "已复制本机链接";
+  output.textContent = message;
+}
+
+async function shareOnline() {
+  const url = publicLink(guide, allRows, shareBase);
+  if (navigator.share) {
+    try {
+      await navigator.share({ title: guide.title, url });
+      return;
+    } catch (error) {
+      if (error.name === "AbortError") return;
+    }
+  }
+  await clipboard(url, "系统分享不可用，已复制链接");
 }
 
 function exportFile() {
@@ -393,7 +435,8 @@ function exportFile() {
   a.click();
   setTimeout(() => URL.revokeObjectURL(url), 10000);
 }
-$("#file").addEventListener("change", async (e) => {
+$("#file")?.addEventListener("change", async (e) => {
+  if (online) return;
   const input = e.target,
     file = input.files[0];
   if (!file) return;
@@ -441,9 +484,24 @@ function chooseAction(op, id, extra) {
       back();
       break;
     case "file":
-      $("#file").click();
+      if (!online) $("#file").click();
       break;
 
+    case "refresh":
+      if (same(allRows, openedRows) || confirm("这次调整还没有保存。要放弃调整并重新加载吗？"))
+        location.reload();
+      break;
+    case "top":
+      $(".journal [data-action=overview]").focus({ preventScroll: true });
+      window.scrollTo({ top: 0, behavior: reduced.matches ? "instant" : "smooth" });
+      break;
+    case "find":
+      $("#query").value = { all: "", food: "餐饮", stay: "住宿" }[id];
+      search($("#query").value);
+      break;
+    case "jump":
+      setDay(Number(id), extra);
+      break;
     case "view":
       swapView(id);
       break;
@@ -491,6 +549,9 @@ function chooseAction(op, id, extra) {
       renderPanel(delta);
       break;
     }
+    case "pending":
+      open("pending", { id, from: current().from });
+      break;
     case "add": {
       if (active().includes(id)) return;
       if (row(id).pending && current()?.kind !== "pending") return;
@@ -533,13 +594,23 @@ function chooseAction(op, id, extra) {
       undo();
       break;
     case "copycode":
-      clipboard(share.encode(guide, allRows), true);
+      clipboard(share.encode(guide, allRows), "分享码已复制");
+      break;
+    case "copyname":
+      clipboard(places[id].name, "名称已复制");
+      break;
+    case "copyaddress":
+      clipboard(places[id].location, "地址已复制");
+      break;
+    case "native":
+      if (online) shareOnline();
       break;
     case "copyurl":
-      clipboard(share.link(guide, allRows, shareBase), false);
+      if (online) clipboard(publicLink(guide, allRows, shareBase), "已复制链接");
+      else clipboard(share.link(guide, allRows, shareBase), "已复制本机链接");
       break;
     case "download":
-      exportFile();
+      if (!online) exportFile();
       break;
     case "applycode": {
       const selected = clone(current().rows);
@@ -583,6 +654,14 @@ document.addEventListener("click", (e) => {
   }
   const [op, id = "", extra = ""] = btn.dataset.action.split(":");
   chooseAction(op, id, extra);
+});
+function search(query) {
+  current().query = query;
+  $("#matches").innerHTML = screen().results(query);
+  $(".modbody").scrollTop = 0;
+}
+dialog.addEventListener("input", (event) => {
+  if (event.target.id === "query") search(event.target.value);
 });
 dialog.addEventListener("submit", (e) => {
   e.preventDefault();
@@ -755,5 +834,19 @@ dialog.addEventListener(
   true,
 );
 
-readEntry();
-window.addEventListener("hashchange", readEntry);
+// The online entry point supplies metadata after fetching a guide. Local and
+// file readers already have the data in the page when the script runs.
+export function startReader(publication = null) {
+  online = publication;
+  guide = guideSchema.parse(JSON.parse($("#guide").textContent));
+  model = presentation(guide);
+  ({ row, activity, places } = model);
+  originalRows = guide.groups.map((t) => t.selected);
+  shareBase = online
+    ? new URL("/t/" + online.id, location.href).href
+    : onDisk
+      ? location.href
+      : new URL("/g/" + guide.version, location.href).href;
+  readEntry();
+  window.addEventListener("hashchange", readEntry);
+}
