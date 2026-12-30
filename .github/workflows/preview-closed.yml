@@ -1,4 +1,4 @@
-name: Trip Guide PR closed
+name: Deploy · Preview Cleanup Request
 # GitHub can omit closed PRs from workflow_run.pull_requests. Carry only
 # the numeric identifier in the run name. The trusted job rechecks it.
 run-name: pr-${{ github.event.number }}
@@ -9,6 +9,7 @@ on:
 permissions: {}
 jobs:
   notify:
+    name: Request preview cleanup
     if: github.event.pull_request.head.repo.full_name == github.repository
     runs-on: ubuntu-24.04
     timeout-minutes: 2

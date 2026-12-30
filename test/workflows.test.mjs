@@ -11,10 +11,12 @@ const check = workflow("check");
 const closed = workflow("preview-closed");
 const deploy = workflow("deploy");
 
-test("website deployment listens for checks and cleanup requests across the rename", () => {
+test("website deployment listens for both upstream workflows by their exact names", () => {
+  assert.equal(check.name, "CI · Quick Checks");
+  assert.equal(closed.name, "Deploy · Preview Cleanup Request");
   assert.equal(deploy.name, "Deploy · Website");
   assert.deepEqual(deploy.on.workflow_run, {
-    workflows: [check.name, closed.name, "CI · Quick Checks", "Deploy · Preview Cleanup Request"],
+    workflows: [check.name, closed.name],
     types: ["completed"],
   });
 });
