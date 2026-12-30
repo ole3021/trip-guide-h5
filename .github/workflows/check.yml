@@ -1,4 +1,8 @@
-name: Check Trip Guide
+name: CI · Quick Checks
+run-name: >-
+  Quick checks · ${{ github.event_name == 'pull_request' && format('PR #{0} · {1}', github.event.number, github.event.pull_request.title)
+    || github.event_name == 'workflow_dispatch' && format('{0} · manual', github.ref_name)
+    || github.ref_name }}
 on:
   pull_request:
   push:
@@ -11,6 +15,7 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   verify:
+    name: Verify website and Worker
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
