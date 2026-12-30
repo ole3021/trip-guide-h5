@@ -13,7 +13,7 @@
     "start": "bun run build && node server.js",
     "test": "bun run build && node --test test/*.test.js",
     "test:browser": "node test/flow.mjs && node test/gestures.mjs && node test/browser.mjs && node test/map.browser.mjs && node test/ux.browser.mjs && node test/online.browser.mjs",
-    "check": "bun run test && bun test test/*.test.js && bun run test:browser",
+    "check": "bun run test && bun test test/*.test.* && bun run test:browser",
     "dev:worker": "bun run build && wrangler dev --local --ip 127.0.0.1",
     "test:integration": "bun run build && node test/integration.mjs"
   },

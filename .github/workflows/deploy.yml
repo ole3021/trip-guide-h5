@@ -1,7 +1,19 @@
-name: Deploy Trip Guide
+name: Deploy · Website
+run-name: >-
+  ${{ (github.event.workflow_run.conclusion != 'success' ||
+       github.event.workflow_run.head_repository.full_name != github.repository) && 'Skip deployment' ||
+      github.event.workflow_run.path == '.github/workflows/preview-closed.yml' &&
+        format('Remove preview · {0}', github.event.workflow_run.pull_requests[0].number &&
+          format('PR #{0}', github.event.workflow_run.pull_requests[0].number) || github.event.workflow_run.display_title) ||
+      github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+        'Deploy production · main' ||
+      github.event.workflow_run.event == 'pull_request' && github.event.workflow_run.pull_requests[0].number &&
+        format('Deploy preview · PR #{0}', github.event.workflow_run.pull_requests[0].number) ||
+      'Skip deployment' }}
 on:
   workflow_run:
-    workflows: [Check Trip Guide, Trip Guide PR closed]
+    # Accept both generations until the upstream workflows have been renamed on main.
+    workflows: [Check Trip Guide, Trip Guide PR closed, CI · Quick Checks, Deploy · Preview Cleanup Request]
     types: [completed]
 permissions:
   contents: read
@@ -10,6 +22,7 @@ permissions:
   statuses: write
 jobs:
   deploy:
+    name: ${{ github.event.workflow_run.path == '.github/workflows/preview-closed.yml' && 'Remove preview' || 'Deploy website' }}
     # Only main supplies the deployment scripts, dependency lock and binding configuration.
     if: >-
       github.ref == 'refs/heads/main' &&
@@ -75,4 +88,4 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           SHA: ${{ steps.target.outputs.sha }}
           URL: ${{ steps.publish.outputs.url }}
-        run: gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context='Trip Guide preview' -f target_url="$URL"
+        run: gh api -X POST "repos/$GITHUB_REPOSITORY/statuses/$SHA" -f state=success -f context='Site preview' -f target_url="$URL"
